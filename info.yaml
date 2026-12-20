@@ -1,9 +1,11 @@
 # Tiny Tapeout project information
 project:
-  title:        ""      # Project title
-  author:       ""      # Your name
-  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  ""      # One line description of what your project does
+  title:        "LOOM protocol processor"
+  author:       "Saniya Kureshi"
+  description:  "Barrel-threaded reprogrammable protocol emulator"
+  language:     "Verilog"
+  clock_hz:     60000000
+  tiles: "8x4"
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
 
