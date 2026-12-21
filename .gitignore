@@ -16,3 +16,4 @@ __pycache__/
 .pytest_cache/
 rtl/tb/lcu_vectors.txt
 rtl/tb/*.vvp
+rtl/tb/*.vvp

@@ -1,7 +1,8 @@
 # LOOM instruction set (v1.1, 21 Dec 2026)
 
 Changes since v1.0: `RX`/`TRX` timeout flag; writing `MODE` cancels a transfer; thread
-actions reach the LCU one cycle after the instruction; stuffing mode 3 is reserved (off).
+actions reach the LCU one cycle after the instruction; stuffing mode 3 is reserved (off);
+replay timing matches the one-port SRAM (entry 0 one cycle later, `dt` = 0 counts as 1).
 
 The golden model (`sw/loom/model.py`) is the executable form of this document. Where the two
 disagree, it's a bug to fix in one of them; the test suite (`sw/tests`) pins the behaviour.
@@ -229,10 +230,11 @@ and complement as the protocol requires. Tests check USB CRC5 and Ethernet CRC-3
   The first entry is `{pins, 0}`. After that, every change, or 65,535 cycles without one,
   writes `{pins[15:0], cycles since the previous entry}`. Capture stops at the end of memory
   and sets `CAPFULL`.
-- `PLAY ra, rb, mask`: drive the pins in `mask` from `ra` entries starting at `rb`. Entry 0 is
-  applied at once; entry k is applied `dt_k` cycles after entry k − 1, so recorded timing comes
-  back exact to the cycle. The last value stays on the pins until `CAPSTOP`, `CAP` or another
-  `PLAY`.
+- `PLAY ra, rb, mask`: drive the pins in `mask` from `ra` entries starting at `rb`. `PLAY` in
+  cycle `e` reads entry 0 from the SRAM and applies it in `e + 1` (on the pins from `e + 2`).
+  Entry k is applied `dt_k` cycles after entry k − 1 (a `dt` of 0 counts as 1), so recorded
+  timing comes back exact to the cycle. The last value stays on the pins until `CAPSTOP`, `CAP`
+  or another `PLAY`. `PLAY` with a count of 0 drives nothing.
 - Capture and replay share the single-port memory, so starting one stops the other.
   `LDM`/`STM` block while either is running.
 - A thread can edit a recording between capture and replay (`test_capture_edit_replay` moves a
@@ -258,7 +260,7 @@ MISO. Every transaction starts with a command byte.
 
 | Cmd | Arguments → reply | Action |
 |---|---|---|
-| 01 / 02 | addr16, words… | write / read program memory (auto-increment) |
+| 01 / 02 | addr16, words… | write / read program memory (auto-increment; threads stopped) |
 | 03 / 04 | addr16, words… | write / read data memory |
 | 10 | mask8 | run mask: threads in the mask run, the others pause |
 | 11 | thread, addr16 | set a thread's PC |

@@ -81,3 +81,31 @@ def test_capture_edit_replay():
     ein = [c for c, _ in rin.edges()]
     eout = [c for c, _ in rout.edges()]
     assert [b - a for a, b in zip(ein, ein[1:])] == [b - a for a, b in zip(eout, eout[1:])]
+
+
+def test_replay_timing_rule():
+    """PLAY in cycle e applies entry 0 in e+1 (on the pin from e+2); entry k follows
+    max(dt_k, 1) cycles after entry k-1."""
+    src = """
+    li    r1, 0
+    li    r2, 1 << 2
+    stm   r2, r1, 0, 1        ; entry 0: pin 2 high (dt ignored)
+    li    r2, 0
+    stm   r2, r1, 1, 1        ; entry 1: pin 2 low, dt = 0 -> counts as 1
+    stm   r2, r1, 1, 0
+    li    r2, 1 << 2
+    stm   r2, r1, 2, 1        ; entry 2: pin 2 high, dt = 5
+    li    r2, 5
+    stm   r2, r1, 2, 0
+    poe   2, 1
+    li    r3, 3
+    gets  r7, CYC_LO
+    play  r3, r1, 1 << 2
+    halt
+"""
+    rec = Recorder([2])
+    m = load(src, devices=[rec])
+    m.run(200)
+    e = m.th[0].r[7] + 4                       # PLAY runs one slot after GETS
+    edges = [c for c, _ in rec.edges()][1:]   # the first edge is POE pulling the pin low
+    assert edges == [e + 2, e + 3, e + 8]

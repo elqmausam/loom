@@ -507,6 +507,7 @@ class Loom:
             dev.observe(c, self.level)
         self.set_dev_drives()
         s = self.sync[0]                      # level(c - SYNC)
+        self._ex = None                       # (1, thread, pc, completed) for verification
         self.exec_slot(self.th[c % NT], s)
         overlays = {}
         for t in self.th:
@@ -554,20 +555,48 @@ class Loom:
         self.capptr += 1
 
     def replay_step(self):
+        """Replay engine, written the way the hardware uses its one-port SRAM: one read per
+        cycle, data one cycle after the read.
+          issue: a read was issued this cycle (by PLAY)        -> rd
+          rd:    the entry read last cycle is here
+          count: waiting out an entry's time step
+        PLAY in cycle e reads entry 0, which is applied in e+1.  Entry k is applied
+        max(dt_k, 1) cycles after entry k-1."""
         pl = self.play
         if pl is None:
             return {}
-        while pl["seq"] and pl["wait"] == 0:
-            pl["cur"] = self.dmem[pl["ptr"]] >> 16
-            pl["ptr"] = (pl["ptr"] + 1) % DMEM
-            pl["left"] -= 1
-            if pl["left"] > 0:
-                pl["wait"] = self.dmem[pl["ptr"]] & M16
+        st = pl["state"]
+        if st == "issue":
+            pl["state"] = "rd"
+        elif st == "rd":
+            e = self.dmem[pl["ptr"]]             # = what the SRAM read last cycle returns
+            if not pl["applied"]:
+                self.replay_apply(e)
             else:
-                pl["seq"] = False
-        if pl["seq"]:
-            pl["wait"] -= 1
+                dly = max(e & M16, 1)
+                if dly == 1:
+                    self.replay_apply(e)
+                else:
+                    pl["buf"], pl["wait"], pl["state"] = e, dly - 2, "count"
+        elif st == "count":
+            if pl["wait"] == 0:
+                self.replay_apply(pl["buf"])
+            else:
+                pl["wait"] -= 1
+        if not pl["applied"]:
+            return {}
         return {p: (bit(pl["cur"], p), 1) for p in range(16) if pl["mask"] >> p & 1}
+
+    def replay_apply(self, e):
+        pl = self.play
+        pl["cur"] = e >> 16
+        pl["applied"] = True
+        pl["left"] = (pl["left"] - 1) & M16
+        pl["ptr"] = (pl["ptr"] + 1) % DMEM
+        pl["state"] = "rd" if pl["left"] else "done"   # next read issued this cycle
+
+    def play_seq(self):
+        return self.play is not None and self.play["state"] in ("issue", "rd", "count")
 
     # ------------------------------------------------------------------ execution
     def exec_slot(self, t, s):
@@ -581,7 +610,9 @@ class Loom:
             return
         w = self.pmem[t.pc % PMEM]
         f = isa.decode(w)
+        pc0 = t.pc
         done, nxt = self.execute(t, f, s)
+        self._ex = (1, t.tid, pc0 % PMEM, int(done))
         if done:
             t.pc = nxt % PMEM
             t.delay = f["d"] + t.extra
@@ -742,7 +773,7 @@ class Loom:
             n, lvl = imm & 7, (imm >> 3) & 1
             return (bit(self.events, n) == lvl), (pc1 if bit(self.events, n) == lvl else t.pc)
         if op in ("LDM", "STM"):
-            if self.cap is not None or (self.play is not None and self.play["seq"]):
+            if self.cap is not None or self.play_seq():
                 return False, t.pc
             addr = (r[b] + ((imm >> 1) & 0x1FF)) % DMEM
             hsel = imm & 1
@@ -767,8 +798,8 @@ class Loom:
             return True, pc1
         if op == "PLAY":
             self.cap = None
-            self.play = dict(ptr=r[b] % DMEM, left=r[a], mask=imm, wait=0, cur=0,
-                             seq=r[a] > 0)
+            self.play = dict(ptr=r[b] % DMEM, left=r[a], mask=imm, wait=0, cur=0, buf=0,
+                             applied=False, state="issue" if r[a] else "done")
             return True, pc1
         raise ValueError("unknown op " + op)
 
@@ -784,7 +815,7 @@ class Loom:
         if idx == isa.S_CAPPTR:
             return self.capptr
         if idx == isa.S_STATUS:
-            return ((self.cap is not None) * isa.ST_CAP | (self.play is not None and self.play["seq"]) * isa.ST_PLAY
+            return ((self.cap is not None) * isa.ST_CAP | self.play_seq() * isa.ST_PLAY
                     | self.capfull * isa.ST_CAPFULL | t.lcu.busy() * isa.ST_LCU_BUSY
                     | t.lcu.stuff_err * isa.ST_STUFF_ERR | t.lcu.overrun * isa.ST_RX_OVR)
         if idx == isa.S_PINS_LO:

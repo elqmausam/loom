@@ -69,3 +69,15 @@ With 4 real LCUs, standard-cell logic becomes about **378,848 µm²** = 62% of t
 Timing of the LCU (ABC, typical corner, no wires): 10.1 ns without buffering, **5.0 ns** with
 buffering and gate sizing as the real flow does. The thread-to-LCU register keeps instruction
 decode out of this path.
+
+## Update 21 Dec: whole core RTL
+
+`rtl/loom_core.v` (threads, decode, ALU, 4 LCUs, queues, events, pins, capture, replay; the two
+SRAMs as `RM_IHPSG13_1P_512x32_c2_bm_bist` macros) synthesizes to **386,511 µm²** of standard
+cells (25,354 cells, 3,552 flip-flops), plus 159,440 µm² for the two macros. The host SPI port
+(~8,000 µm² estimated) is still to come.
+
+That is **63%** of the ~0.61 mm² of standard cells that fit in the 8x4 tile at 60% density.
+
+Longest path (ABC, typical corner, with buffering and sizing, no wires): **5.7 ns** against
+16.7 ns at 60 MHz.
