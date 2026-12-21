@@ -128,10 +128,10 @@ module loom_core (
         wire _unused_c0 = &{c0, 1'b0};
         loom_fifo ch (.clk(clk), .rst_n(rst_n), .push(ch_push[gi]), .din(q_wd), .pop(ch_pop[gi]),
                       .head(ch_head[gi]), .empty(ch_empty[gi]), .full(ch_full[gi]), .count(c0));
-        loom_fifo hi (.clk(clk), .rst_n(rst_n), .push(h_push && h_push_t == gi), .din(h_push_d),
+        loom_fifo #(.DEPTH(2), .AW(1)) hi (.clk(clk), .rst_n(rst_n), .push(h_push && h_push_t == gi), .din(h_push_d),
                       .pop(hi_pop[gi]), .head(hi_head[gi]), .empty(hi_empty[gi]),
                       .full(hi_full[gi]), .count(hi_cnt[gi]));
-        loom_fifo ho (.clk(clk), .rst_n(rst_n), .push(ho_push[gi]), .din(q_wd),
+        loom_fifo #(.DEPTH(2), .AW(1)) ho (.clk(clk), .rst_n(rst_n), .push(ho_push[gi]), .din(q_wd),
                       .pop(h_pop && h_pop_t == gi), .head(ho_head[gi]), .empty(ho_empty[gi]),
                       .full(ho_full[gi]), .count(ho_cnt[gi]));
     end endgenerate
@@ -149,19 +149,39 @@ module loom_core (
     wire [19:0] ov_en [0:3];
     wire [19:0] ov_out[0:3];
     wire [19:0] ov_oe [0:3];
+    // thread -> LCU config writes, requests and cancels reach the LCU one cycle later; only one
+    // thread acts per cycle, so one register set serves all four LCUs
+    reg  [3:0]  a_cfg_we, a_req, a_cancel;
+    reg  [2:0]  a_cfg_idx;
+    reg  [15:0] a_cfg_d, a_req_w;
+    reg  [1:0]  a_req_kind;
+    reg  [4:0]  a_req_n;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) begin
+            a_cfg_we <= 4'd0; a_req <= 4'd0; a_cancel <= 4'd0; a_cfg_idx <= 3'd0;
+            a_cfg_d <= 16'd0; a_req_w <= 16'd0; a_req_kind <= 2'd0; a_req_n <= 5'd0;
+        end else begin
+            a_cfg_we <= l_cfg_we; a_req <= l_req; a_cancel <= l_cancel; a_cfg_idx <= l_cfg_idx;
+            a_cfg_d <= l_cfg_d; a_req_w <= l_req_w; a_req_kind <= l_req_kind; a_req_n <= l_req_n;
+        end
     wire [3:0]  l_active, l_hold, l_done_v, l_buf_v, l_serr, l_ovr, l_rxcont;
     wire [15:0] l_done_w [0:3];
     wire [15:0] l_buf    [0:3];
     wire [31:0] l_crc    [0:3];
     generate for (gi = 0; gi < 4; gi = gi + 1) begin : lcu
-        loom_lcu u (.clk(clk), .rst_n(rst_n),
-            .cfg_we(l_cfg_we[gi]), .cfg_idx(l_cfg_idx), .cfg_d(l_cfg_d),
-            .req(l_req[gi]), .req_kind(l_req_kind), .req_w(l_req_w), .req_n(l_req_n),
-            .take_done(l_take_done[gi]), .take_buf(l_take_buf[gi]), .cancel(l_cancel[gi]),
-            .sync(s), .ov_en(ov_en[gi]), .ov_out(ov_out[gi]), .ov_oe(ov_oe[gi]),
+        wire dv, dlvl, dod, cv, clvl, cod;
+        wire [4:0] dpin, cpin;
+        loom_lcu #(.REG_IN(0)) u (.clk(clk), .rst_n(rst_n),
+            .cfg_we(a_cfg_we[gi]), .cfg_idx(a_cfg_idx), .cfg_d(a_cfg_d),
+            .req(a_req[gi]), .req_kind(a_req_kind), .req_w(a_req_w), .req_n(a_req_n),
+            .take_done(l_take_done[gi]), .take_buf(l_take_buf[gi]), .cancel(a_cancel[gi]),
+            .sync(s), .ov_dv(dv), .ov_dpin(dpin), .ov_dlvl(dlvl), .ov_dod(dod),
+            .ov_cv(cv), .ov_cpin(cpin), .ov_clvl(clvl), .ov_cod(cod),
             .active(l_active[gi]), .hold_v(l_hold[gi]), .done_v(l_done_v[gi]),
             .done_word(l_done_w[gi]), .buf_v(l_buf_v[gi]), .rx_buf(l_buf[gi]), .crc(l_crc[gi]),
             .stuff_err(l_serr[gi]), .overrun(l_ovr[gi]), .rxcont(l_rxcont[gi]));
+        loom_ovdec dec (.dv(dv), .dpin(dpin), .dlvl(dlvl), .dod(dod), .cv(cv), .cpin(cpin),
+                        .clvl(clvl), .cod(cod), .en(ov_en[gi]), .out(ov_out[gi]), .oe(ov_oe[gi]));
     end endgenerate
 
     // ------------------------------------------------------------------ pins, events, capture, replay
@@ -188,9 +208,12 @@ module loom_core (
     wire [2:0]  fa = w[21:19], fb = w[18:16];
     wire [15:0] imm = w[15:0];
     wire [8:0]  tgt = imm[8:0];
-    wire [15:0] ra = regs[{t, fa}];
+    // two read ports: register-form ALU ops (0x10-0x17) never read r[a] (a is their
+    // destination), so port A reads rt for them
+    wire [2:0]  pa = (op[5:3] == 3'b010) ? imm[2:0] : fa;
+    wire [15:0] ra = regs[{t, pa}];
     wire [15:0] rb = regs[{t, fb}];
-    wire [15:0] rt = regs[{t, imm[2:0]}];
+    wire [15:0] rt = ra;
     wire        l_busy = l_active[t] | l_hold[t];
 
     function pin_level(input [19:0] v, input [4:0] i);

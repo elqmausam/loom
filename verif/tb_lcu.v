@@ -6,11 +6,16 @@ module tb_lcu;
     reg [2:0] cfg_idx; reg [15:0] cfg_d, req_w; reg [1:0] req_kind; reg [4:0] req_n;
     reg [19:0] sync;
     wire [19:0] ov_en, ov_out, ov_oe;
+    wire o_dv, o_dlvl, o_dod, o_cv, o_clvl, o_cod;
+    wire [4:0] o_dpin, o_cpin;
+    loom_ovdec dec(.dv(o_dv), .dpin(o_dpin), .dlvl(o_dlvl), .dod(o_dod), .cv(o_cv), .cpin(o_cpin),
+                   .clvl(o_clvl), .cod(o_cod), .en(ov_en), .out(ov_out), .oe(ov_oe));
     wire active, hold_v, done_v, buf_v, stuff_err, overrun, rxcont;
     wire [15:0] done_word, rx_buf; wire [31:0] crc;
     loom_lcu dut(.clk(clk), .rst_n(rst_n), .cfg_we(cfg_we), .cfg_idx(cfg_idx), .cfg_d(cfg_d),
         .req(req), .req_kind(req_kind), .req_w(req_w), .req_n(req_n), .take_done(take_done),
-        .take_buf(take_buf), .cancel(abort), .sync(sync), .ov_en(ov_en), .ov_out(ov_out), .ov_oe(ov_oe),
+        .take_buf(take_buf), .cancel(abort), .sync(sync), .ov_dv(o_dv), .ov_dpin(o_dpin), .ov_dlvl(o_dlvl), .ov_dod(o_dod),
+        .ov_cv(o_cv), .ov_cpin(o_cpin), .ov_clvl(o_clvl), .ov_cod(o_cod),
         .active(active), .hold_v(hold_v), .done_v(done_v), .done_word(done_word), .buf_v(buf_v),
         .rx_buf(rx_buf), .crc(crc), .stuff_err(stuff_err), .overrun(overrun), .rxcont(rxcont));
 

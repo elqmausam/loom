@@ -14,7 +14,7 @@ Order of work inside one clock cycle c:
 """
 from collections import deque
 from . import isa
-from .isa import (NT, PMEM, DMEM, NPINS, NQ, QDEPTH, SYNC, HOSTQ,
+from .isa import (NT, PMEM, DMEM, NPINS, NQ, QDEPTH, HDEPTH, SYNC, HOSTQ,
                   M_MSB, M_CLK, M_CPOL, M_CPHA, M_CODE_SHIFT, M_STUFF_SHIFT, M_K_SHIFT,
                   M_CRC, M_ODD, M_ODC, M_STRETCH, M_INV,
                   CODE_NRZ, CODE_NRZI, CODE_MAN, STUFF_OFF, STUFF_ONES, STUFF_EQUAL)
@@ -459,7 +459,7 @@ class Loom:
 
     def host_push(self, t, v):
         q = self.th[t].hin
-        if len(q) >= QDEPTH:
+        if len(q) >= HDEPTH:
             return False
         q.append(v & M16)
         return True
@@ -754,7 +754,7 @@ class Loom:
         if op == "PUSH":
             qi = imm & 7
             q = t.hout if qi == HOSTQ else self.chan[qi & 3]
-            if len(q) >= QDEPTH:
+            if len(q) >= (HDEPTH if qi == HOSTQ else QDEPTH):
                 return False, t.pc
             q.append(r[b])
             return True, pc1

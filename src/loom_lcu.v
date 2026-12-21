@@ -9,7 +9,9 @@
 // kind: 0 = TX, 1 = RX, 2 = TRX
 `default_nettype none
 
-module loom_lcu (
+module loom_lcu #(
+    parameter REG_IN = 1     // 1: register config/request/cancel here; 0: the core already did
+) (
     input  wire        clk,
     input  wire        rst_n,
     // thread side, same cycle as the instruction
@@ -25,9 +27,16 @@ module loom_lcu (
     input  wire        cancel,       // RX/TRX timed out: cancel the transfer
     input  wire [19:0] sync,         // synchronised pin levels (level of cycle c-2)
     // registered outputs
-    output reg  [19:0] ov_en,
-    output reg  [19:0] ov_out,
-    output reg  [19:0] ov_oe,
+    // pin overlay, compact: a data pin and a clock pin, each with level and open-drain flag
+    // (loom_ovdec turns it into per-pin enables; data wins if both name the same pin)
+    output reg         ov_dv,
+    output reg  [4:0]  ov_dpin,
+    output reg         ov_dlvl,
+    output reg         ov_dod,
+    output reg         ov_cv,
+    output reg  [4:0]  ov_cpin,
+    output reg         ov_clvl,
+    output reg         ov_cod,
     output reg         active,
     output reg         hold_v,
     output reg         done_v,
@@ -50,20 +59,30 @@ module loom_lcu (
     reg [15:0] d_cfg_d, d_req_w;
     reg [1:0]  d_req_kind;
     reg [4:0]  d_req_n;
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            d_cfg_we <= 1'b0; d_req <= 1'b0; d_cancel <= 1'b0;
-            d_cfg_idx <= 3'd0; d_cfg_d <= 16'd0; d_req_w <= 16'd0; d_req_kind <= 2'd0; d_req_n <= 5'd0;
-        end else begin
-            d_cfg_we <= cfg_we; d_cfg_idx <= cfg_idx; d_cfg_d <= cfg_d;
-            d_req <= req; d_req_kind <= req_kind; d_req_w <= req_w; d_req_n <= req_n;
-            d_cancel <= cancel;
+    generate if (REG_IN) begin : regin
+        always @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                d_cfg_we <= 1'b0; d_req <= 1'b0; d_cancel <= 1'b0;
+                d_cfg_idx <= 3'd0; d_cfg_d <= 16'd0; d_req_w <= 16'd0; d_req_kind <= 2'd0;
+                d_req_n <= 5'd0;
+            end else begin
+                d_cfg_we <= cfg_we; d_cfg_idx <= cfg_idx; d_cfg_d <= cfg_d;
+                d_req <= req; d_req_kind <= req_kind; d_req_w <= req_w; d_req_n <= req_n;
+                d_cancel <= cancel;
+            end
         end
-    end
+    end else begin : nreg
+        always @* begin
+            d_cfg_we = cfg_we; d_cfg_idx = cfg_idx; d_cfg_d = cfg_d;
+            d_req = req; d_req_kind = req_kind; d_req_w = req_w; d_req_n = req_n;
+            d_cancel = cancel;
+        end
+    end endgenerate
 
     // ---------------------------------------------------------------- state
     reg [15:0] pins, brd, mode;
-    reg [31:0] poly, init;
+    reg [31:0] poly;
+    reg [15:0] init_hi;           // INIT_LO loads {init_hi, value} straight into the CRC
     reg [5:0]  crcw;
     reg        seamless, resync;
     reg        tx_level, rx_level, tx_last, rx_last;
@@ -83,7 +102,8 @@ module loom_lcu (
 
     // ---------------------------------------------------------------- next state
     reg [15:0] n_pins, n_brd, n_mode;
-    reg [31:0] n_poly, n_init, n_crc;
+    reg [31:0] n_poly, n_crc;
+    reg [15:0] n_init_hi;
     reg [5:0]  n_crcw;
     reg        n_rxcont, n_seamless, n_resync;
     reg        n_tx_level, n_rx_level, n_tx_last, n_rx_last, n_stuff_err;
@@ -103,13 +123,13 @@ module loom_lcu (
     reg        n_cur_is_stuff, n_cur_v, n_cur0, n_cur1, n_prev0, n_prev1;
     reg        n_done_v, n_buf_v, n_overrun, n_just_ended;
     reg [15:0] n_done_word, n_rx_buf;
-    reg [19:0] n_ov_en, n_ov_out, n_ov_oe;
+    reg        n_ov_dv, n_ov_dlvl, n_ov_dod, n_ov_cv, n_ov_clvl, n_ov_cod;
+    reg [4:0]  n_ov_dpin, n_ov_cpin;
 
     // scratch
     reg [15:0] h, q, sample_at;
-    reg        clocked, inv, msb, lvl, prv, sym, sym_v, advance, stop, b, top, od;
+    reg        clocked, inv, msb, lvl, prv, sym, sym_v, advance, stop, b, top;
     reg        crc_go, crc_in;
-    reg [31:0] cmask_r, ctop_r;          // CRC width mask and top-bit mask, kept registered
     reg [31:0] n_cmask, n_ctop;
     reg [1:0]  code, stuffm;
     reg [2:0]  K;
@@ -186,7 +206,7 @@ module loom_lcu (
 
     always @* begin
         // defaults: hold state
-        n_pins = pins; n_brd = brd; n_mode = mode; n_poly = poly; n_init = init; n_crc = crc;
+        n_pins = pins; n_brd = brd; n_mode = mode; n_poly = poly; n_init_hi = init_hi; n_crc = crc;
         n_crcw = crcw; n_rxcont = rxcont; n_seamless = seamless; n_resync = resync;
         n_tx_level = tx_level; n_rx_level = rx_level; n_tx_last = tx_last; n_rx_last = rx_last;
         n_tx_run = tx_run; n_rx_run = rx_run; n_stuff_err = stuff_err;
@@ -200,10 +220,11 @@ module loom_lcu (
         n_prev0 = prev0; n_prev1 = prev1;
         n_done_v = done_v; n_done_word = done_word; n_buf_v = buf_v; n_rx_buf = rx_buf;
         n_overrun = overrun; n_just_ended = just_ended;
-        n_ov_en = 20'd0; n_ov_out = 20'd0; n_ov_oe = 20'd0;
+        n_ov_dv = 1'b0; n_ov_dlvl = 1'b0; n_ov_dod = 1'b0; n_ov_dpin = 5'd0;
+        n_ov_cv = 1'b0; n_ov_clvl = 1'b0; n_ov_cod = 1'b0; n_ov_cpin = 5'd0;
         top = 1'b0; b = 1'b0; lvl = 1'b0; prv = 1'b0; sym = 1'b0; sym_v = 1'b0;
-        advance = 1'b1; stop = 1'b0; od = 1'b0; bidx = 5'd0;
-        crc_go = 1'b0; crc_in = 1'b0; n_cmask = cmask_r; n_ctop = ctop_r;
+        advance = 1'b1; stop = 1'b0; bidx = 5'd0;
+        crc_go = 1'b0; crc_in = 1'b0; n_cmask = 32'd0; n_ctop = 32'd0;
 
         // ---- thread actions (LCU.write_cfg, request, take) -------------------------
         if (d_cfg_we) begin
@@ -219,15 +240,12 @@ module loom_lcu (
                 3'd3: n_poly[15:0] = d_cfg_d;
                 3'd4: n_poly[31:16] = d_cfg_d;
                 3'd5: begin
-                    n_init[15:0] = d_cfg_d;
-                    n_crc = n_init & cmask_r;
+                    n_crc = {n_init_hi, d_cfg_d} & mask_of(n_crcw);
                 end
-                3'd6: n_init[31:16] = d_cfg_d;
+                3'd6: n_init_hi = d_cfg_d;
                 default: begin
                     n_crcw = (d_cfg_d[5:0] == 6'd0) ? 6'd1 : (d_cfg_d[5:0] > 6'd32) ? 6'd32 : d_cfg_d[5:0];
                     n_rxcont = d_cfg_d[8]; n_seamless = d_cfg_d[9]; n_resync = d_cfg_d[10];
-                    n_cmask = mask_of(n_crcw);
-                    n_ctop = n_cmask ^ {1'b0, n_cmask[31:1]};
                     n_buf_v = 1'b0; n_overrun = 1'b0;
                 end
             endcase
@@ -304,10 +322,7 @@ module loom_lcu (
             if (clocked && ck < 5'd20) begin
                 lvl = (n_off < h) ? (n_mode[3] ? ~n_mode[2] : n_mode[2])
                                   : (n_mode[3] ? n_mode[2] : ~n_mode[2]);
-                od = n_mode[13];
-                n_ov_en[ck] = 1'b1;
-                n_ov_out[ck] = od ? 1'b0 : lvl;
-                n_ov_oe[ck] = od ? ~lvl : 1'b1;
+                n_ov_cv = 1'b1; n_ov_cpin = ck; n_ov_clvl = lvl; n_ov_cod = n_mode[13];
             end
             // data overlay (wins over the clock if both are on one pin)
             if (n_kind != RX) begin
@@ -320,11 +335,7 @@ module loom_lcu (
                     sym = (n_off < h) ? n_cur0 : n_cur1;
                 end
                 if (sym_v && dout < 5'd20) begin
-                    lvl = sym ^ inv;
-                    od = n_mode[12];
-                    n_ov_en[dout] = 1'b1;
-                    n_ov_out[dout] = od ? 1'b0 : lvl;
-                    n_ov_oe[dout] = od ? ~lvl : 1'b1;
+                    n_ov_dv = 1'b1; n_ov_dpin = dout; n_ov_dlvl = sym ^ inv; n_ov_dod = n_mode[12];
                 end
             end
 
@@ -392,6 +403,8 @@ module loom_lcu (
             end
         end
         if (crc_go) begin
+            n_cmask = mask_of(n_crcw);
+            n_ctop = n_cmask ^ {1'b0, n_cmask[31:1]};
             top = |(n_crc & n_ctop);
             n_crc = ((n_crc << 1) & n_cmask) ^ ((top ^ crc_in) ? (n_poly & n_cmask) : 32'd0);
         end
@@ -400,8 +413,7 @@ module loom_lcu (
     // ---------------------------------------------------------------- registers
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            pins <= 0; brd <= 16'd4; mode <= 0; poly <= 0; init <= 0; crc <= 0; crcw <= 6'd16;
-            cmask_r <= 32'h0000_FFFF; ctop_r <= 32'h0000_8000;
+            pins <= 0; brd <= 16'd4; mode <= 0; poly <= 0; init_hi <= 0; crc <= 0; crcw <= 6'd16;
             rxcont <= 0; seamless <= 0; resync <= 0;
             tx_level <= 1; rx_level <= 1; tx_last <= 1; rx_last <= 1; tx_run <= 0; rx_run <= 0;
             stuff_err <= 0;
@@ -411,11 +423,11 @@ module loom_lcu (
             dp_prev <= 0; dp_v <= 0; edge_prev <= 0; edge_v <= 0;
             cur_is_stuff <= 0; cur_v <= 0; cur0 <= 0; cur1 <= 0; prev0 <= 1; prev1 <= 1;
             done_v <= 0; done_word <= 0; buf_v <= 0; rx_buf <= 0; overrun <= 0; just_ended <= 0;
-            ov_en <= 0; ov_out <= 0; ov_oe <= 0;
+            ov_dv <= 0; ov_dpin <= 0; ov_dlvl <= 0; ov_dod <= 0;
+            ov_cv <= 0; ov_cpin <= 0; ov_clvl <= 0; ov_cod <= 0;
         end else begin
-            pins <= n_pins; brd <= n_brd; mode <= n_mode; poly <= n_poly; init <= n_init;
+            pins <= n_pins; brd <= n_brd; mode <= n_mode; poly <= n_poly; init_hi <= n_init_hi;
             crc <= n_crc; crcw <= n_crcw; rxcont <= n_rxcont; seamless <= n_seamless;
-            cmask_r <= n_cmask; ctop_r <= n_ctop;
             resync <= n_resync;
             tx_level <= n_tx_level; rx_level <= n_rx_level; tx_last <= n_tx_last;
             rx_last <= n_rx_last; tx_run <= n_tx_run; rx_run <= n_rx_run; stuff_err <= n_stuff_err;
@@ -430,7 +442,8 @@ module loom_lcu (
             prev0 <= n_prev0; prev1 <= n_prev1;
             done_v <= n_done_v; done_word <= n_done_word; buf_v <= n_buf_v; rx_buf <= n_rx_buf;
             overrun <= n_overrun; just_ended <= n_just_ended;
-            ov_en <= n_ov_en; ov_out <= n_ov_out; ov_oe <= n_ov_oe;
+            ov_dv <= n_ov_dv; ov_dpin <= n_ov_dpin; ov_dlvl <= n_ov_dlvl; ov_dod <= n_ov_dod;
+            ov_cv <= n_ov_cv; ov_cpin <= n_ov_cpin; ov_clvl <= n_ov_clvl; ov_cod <= n_ov_cod;
         end
     end
 
@@ -438,5 +451,26 @@ module loom_lcu (
     `undef CRC_BIT
     `undef NEXT_BIT
     `undef FINISH
+endmodule
+`default_nettype wire
+
+// Compact LCU overlay -> per-pin enable / out / oe (data pin wins over clock pin).
+`default_nettype none
+module loom_ovdec (
+    input  wire        dv, input wire [4:0] dpin, input wire dlvl, input wire dod,
+    input  wire        cv, input wire [4:0] cpin, input wire clvl, input wire cod,
+    output reg  [19:0] en, output reg [19:0] out, output reg [19:0] oe
+);
+    integer p;
+    always @* begin
+        en = 20'd0; out = 20'd0; oe = 20'd0;
+        for (p = 0; p < 20; p = p + 1) begin
+            if (dv && dpin == p[4:0]) begin
+                en[p] = 1'b1; out[p] = dod ? 1'b0 : dlvl; oe[p] = dod ? ~dlvl : 1'b1;
+            end else if (cv && cpin == p[4:0]) begin
+                en[p] = 1'b1; out[p] = cod ? 1'b0 : clvl; oe[p] = cod ? ~clvl : 1'b1;
+            end
+        end
+    end
 endmodule
 `default_nettype wire

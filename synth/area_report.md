@@ -81,3 +81,23 @@ That is **63%** of the ~0.61 mm² of standard cells that fit in the 8x4 tile at 
 
 Longest path (ABC, typical corner, with buffering and sizing, no wires): **5.7 ns** against
 16.7 ns at 60 MHz.
+
+## Update 21 Dec (evening): first hardening attempt, and area cut
+
+The first LibreLane run placed the design at 51% utilization (61.5% after timing repair at
+60 MHz) and global routing overflowed in 4,251 places. Detailed routing went from 38,774
+violations to 1,366 in five passes of 15-35 minutes each and was still running when GitHub
+stopped the job at 6 hours.
+
+Changes, all checked against the model again (LCU 1.5 M random cycles, core 172 scenarios,
+model 96 tests, cocotb 5 tests):
+- register file 3 read ports -> 2 (register-form ALU ops read rt through port A)
+- one shared thread -> LCU action register in the core instead of one per LCU
+- CRC width masks computed instead of registered; only INIT_HI stored
+- LCU pin overlay sent as pin number + level (16 bits) and decoded in the core (was 60 bits)
+- host port: one shared byte accumulator instead of six data registers
+- host FIFOs 2 deep instead of 4 (ISA v1.1 note)
+- clock target 25 ns (40 MHz) instead of 16.67 ns; detailed routing capped at 30 passes
+
+Standard cells (yosys + ABC, flattened): 387,652 -> **332,459 µm²**; flip-flops 3,552 -> 3,058.
+Per LCU 47,339 -> 36,917 µm² (+1,588 for its decoder); host port 30,652 -> 18,655 µm².

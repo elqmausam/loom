@@ -211,3 +211,35 @@ async def test_uart_example(dut):
     assert rx.done(), "no UART frames"
     assert bytes(rx.result()) == b"LMx"
     assert (int(dut.uio_oe.value) >> 2) & 1 == 1
+
+
+@cocotb.test()
+async def test_pins_and_events(dut):
+    """Host writes the pin registers (safe levels before a program starts) and event flags."""
+    h = await start(dut)
+    out = (1 << 13) | (1 << 3) | (1 << 19)          # uo_out[1], uio[3], uo_out[7]
+    oe = (1 << 3) | (1 << 5)                        # drive uio[3] and uio[5]
+    await h.xfer([0x40, out >> 16, (out >> 8) & 255, out & 255, oe >> 16, (oe >> 8) & 255, oe & 255])
+    await ClockCycles(dut.clk, 5)
+    uo, uio_out, uio_oe = int(dut.uo_out.value), int(dut.uio_out.value), int(dut.uio_oe.value)
+    assert (uo >> 1) & 1 == 1 and (uo >> 7) & 1 == 1 and (uo >> 2) & 1 == 0, hex(uo)
+    assert uio_oe == 0b00101000 and (uio_out >> 3) & 1 == 1 and (uio_out >> 5) & 1 == 0
+    await h.xfer([0x50, 0b10100101, 0])
+    assert (await h.status())["events"] == 0b10100101
+    await h.xfer([0x50, 0, 0b00000101])
+    assert (await h.status())["events"] == 0b10100000
+    # a thread waits on an event the host sets
+    prog = assemble(text="""
+.entry 1 w
+w:  evwait 6
+    li     r1, 77
+    push   HOST, r1
+    halt
+""")
+    await h.load(prog)
+    await h.run(0b10)
+    await ClockCycles(dut.clk, 40)
+    assert await h.pop(1, 1) == []
+    await h.xfer([0x50, 1 << 6, 0])
+    await ClockCycles(dut.clk, 40)
+    assert await h.pop(1, 1) == [77]

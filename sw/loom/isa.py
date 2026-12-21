@@ -11,7 +11,8 @@ PMEM = 512        # program words
 DMEM = 512        # data / capture words (32 bit)
 NPINS = 20        # protocol pins
 NQ = 4            # inter-thread channels (queue 4 = this thread's host FIFO)
-QDEPTH = 4
+QDEPTH = 4         # channels
+HDEPTH = 2         # host-in / host-out FIFOs (the SPI link needs >= 240 cycles per word)
 NEVT = 8
 SYNC = 2          # input synchroniser depth (cycles)
 

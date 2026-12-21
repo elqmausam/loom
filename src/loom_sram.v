@@ -38,9 +38,9 @@ module loom_sram (
 `endif
 endmodule
 
-// Depth-4 FIFO, 16 bit.  A push into a full FIFO is accepted when a pop happens in the same
-// cycle (the model pops first).
-module loom_fifo (
+// FIFO, 16 bit, DEPTH 2 or 4.  A push into a full FIFO is accepted when a pop happens in the
+// same cycle (the model pops first).
+module loom_fifo #(parameter DEPTH = 4, AW = 2) (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        push,
@@ -51,26 +51,24 @@ module loom_fifo (
     output wire        full,
     output wire [2:0]  count
 );
-    reg [15:0] m0, m1, m2, m3;
-    reg [1:0]  rp;
+    reg [15:0] m [0:DEPTH-1];
+    reg [AW-1:0] rp;
     reg [2:0]  n;
+    integer i;
     wire do_pop = pop && n != 3'd0;
-    wire do_push = push && (n != 3'd4 || do_pop);
-    wire [1:0] wp = rp + n[1:0];
-    assign head = (rp == 2'd0) ? m0 : (rp == 2'd1) ? m1 : (rp == 2'd2) ? m2 : m3;
+    wire do_push = push && (n != DEPTH[2:0] || do_pop);
+    wire [AW-1:0] wp = rp + n[AW-1:0];
+    assign head = m[rp];
     assign empty = n == 3'd0;
-    assign full = n == 3'd4;
+    assign full = n == DEPTH[2:0];
     assign count = n;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            rp <= 2'd0; n <= 3'd0; m0 <= 16'd0; m1 <= 16'd0; m2 <= 16'd0; m3 <= 16'd0;
+            rp <= {AW{1'b0}}; n <= 3'd0;
+            for (i = 0; i < DEPTH; i = i + 1) m[i] <= 16'd0;
         end else begin
-            if (do_push) begin
-                case (wp)
-                    2'd0: m0 <= din; 2'd1: m1 <= din; 2'd2: m2 <= din; default: m3 <= din;
-                endcase
-            end
-            if (do_pop) rp <= rp + 2'd1;
+            if (do_push) m[wp] <= din;
+            if (do_pop) rp <= rp + {{(AW-1){1'b0}}, 1'b1};
             n <= n + {2'd0, do_push} - {2'd0, do_pop};
         end
     end

@@ -2,7 +2,8 @@
 
 Changes since v1.0: `RX`/`TRX` timeout flag; writing `MODE` cancels a transfer; thread
 actions reach the LCU one cycle after the instruction; stuffing mode 3 is reserved (off);
-replay timing matches the one-port SRAM (entry 0 one cycle later, `dt` = 0 counts as 1).
+replay timing matches the one-port SRAM (entry 0 one cycle later, `dt` = 0 counts as 1);
+host FIFOs are 2 words deep (the SPI link needs at least 240 cycles per word).
 
 The golden model (`sw/loom/model.py`) is the executable form of this document. Where the two
 disagree, it's a bug to fix in one of them; the test suite (`sw/tests`) pins the behaviour.
@@ -19,11 +20,11 @@ disagree, it's a bug to fix in one of them; the test suite (`sw/tests`) pins the
 | Program memory | 512 × 32 bit | shared by all threads (SRAM) |
 | Data memory | 512 × 32 bit | shared; also the capture/replay buffer (SRAM) |
 | Channels | 4 FIFOs × 4 × 16 bit | any thread can push or pull |
-| Host FIFOs | per thread: 4 × 16 in, 4 × 16 out | queue number 4 (`HOST`) |
+| Host FIFOs | per thread: 2 × 16 in, 2 × 16 out | queue number 4 (`HOST`) |
 | Event flags | 8 | shared by threads and host |
 | Protocol pins | 20 | see section 2 |
 
-A **slot** is one turn of a thread: 4 clock cycles at 60 MHz = 66.7 ns. Thread `t` runs in the
+A **slot** is one turn of a thread: 4 clock cycles (100 ns at the 40 MHz build target). Thread `t` runs in the
 cycles where `cycle mod 4 == t`.
 
 ## 2. Pins

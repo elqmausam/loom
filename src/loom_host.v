@@ -38,24 +38,24 @@ module loom_host (
     output reg         h_pw_we,
     output reg         h_pr_re,
     output reg  [8:0]  h_pw_a,
-    output reg  [31:0] h_pw_d,
+    output wire [31:0] h_pw_d,
     input  wire [31:0] h_p_q,
     output reg         h_dm_req,
     output reg         h_dm_we,
     output reg  [8:0]  h_dm_a,
-    output reg  [31:0] h_dm_d,
+    output wire [31:0] h_dm_d,
     input  wire        h_dm_gnt,
     input  wire [31:0] h_dm_q,
     output reg         h_push,
     output wire [1:0]  h_push_t,
-    output reg  [15:0] h_push_d,
+    output wire [15:0] h_push_d,
     output reg         h_pop,
     output wire [1:0]  h_pop_t,
     input  wire        h_pop_v,
     input  wire [15:0] h_pop_d,
     output reg         h_pins_we,
-    output reg  [19:0] h_pins_out,
-    output reg  [19:0] h_pins_oe,
+    output wire [19:0] h_pins_out,
+    output wire [19:0] h_pins_oe,
     output reg  [7:0]  h_ev_set,
     output reg  [7:0]  h_ev_clr,
     input  wire [3:0]  running,
@@ -92,12 +92,9 @@ module loom_host (
     reg [7:0]  cmd;
     reg [1:0]  thr;
     reg [8:0]  addr;
-    reg [23:0] wacc;
-    reg [31:0] rdw, nxw;
+    reg [47:0] acc;                // incoming bytes; also holds a popped word
+    reg [31:0] nxw;                // memory read data
     reg        p_land, d_land;
-    reg [7:0]  hi_b;
-    reg [15:0] popw;
-    reg [39:0] pinacc;
     reg [1:0]  grp;                // position inside a 3- or 4-byte group
     reg [3:0]  rsel;               // THREAD read: byte index into r0..r7
 
@@ -108,19 +105,25 @@ module loom_host (
     assign dbg_r_idx = {thr, rsel[3:1]};
 
     wire [7:0] status = {halted, running};
+    // strobes are registered at the byte edge that also shifts acc, so the data is ready with them
+    assign h_pw_d = acc[31:0];
+    assign h_dm_d = acc[31:0];
+    assign h_push_d = acc[15:0];
+    assign h_pins_out = acc[43:24];
+    assign h_pins_oe = acc[19:0];
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bitn <= 3'd0; rsh <= 7'd0; byte_done <= 1'b0; rx <= 8'd0; bi <= 8'd0;
             tsh <= 8'd0; tx_next <= 8'd0; new_byte <= 1'b0; miso <= 1'b0;
-            cmd <= 8'd0; thr <= 2'd0; addr <= 9'd0; wacc <= 24'd0; rdw <= 32'd0; nxw <= 32'd0;
-            p_land <= 1'b0; d_land <= 1'b0; hi_b <= 8'd0; popw <= 16'd0; pinacc <= 40'd0;
+            cmd <= 8'd0; thr <= 2'd0; addr <= 9'd0; acc <= 48'd0; nxw <= 32'd0;
+            p_land <= 1'b0; d_land <= 1'b0;
             grp <= 2'd0; rsel <= 4'd0;
             h_start <= 4'd0; h_stop <= 4'd0; h_pc_we <= 1'b0; h_pc <= 9'd0;
-            h_pw_we <= 1'b0; h_pr_re <= 1'b0; h_pw_a <= 9'd0; h_pw_d <= 32'd0;
-            h_dm_req <= 1'b0; h_dm_we <= 1'b0; h_dm_a <= 9'd0; h_dm_d <= 32'd0;
-            h_push <= 1'b0; h_push_d <= 16'd0; h_pop <= 1'b0;
-            h_pins_we <= 1'b0; h_pins_out <= 20'd0; h_pins_oe <= 20'd0;
+            h_pw_we <= 1'b0; h_pr_re <= 1'b0; h_pw_a <= 9'd0;
+            h_dm_req <= 1'b0; h_dm_we <= 1'b0; h_dm_a <= 9'd0;
+            h_push <= 1'b0; h_pop <= 1'b0;
+            h_pins_we <= 1'b0;
             h_ev_set <= 8'd0; h_ev_clr <= 8'd0;
         end else begin
             h_start <= 4'd0; h_stop <= 4'd0; h_pc_we <= 1'b0; h_pw_we <= 1'b0; h_pr_re <= 1'b0;
@@ -171,14 +174,13 @@ module loom_host (
                         if (bi == 8'd1) addr[8] <= rx[0];
                         else if (bi == 8'd2) addr[7:0] <= rx;
                         else begin
-                            wacc <= {wacc[15:0], rx};
+                            acc <= {acc[39:0], rx};
                             grp <= grp + 2'd1;
                             if (grp == 2'd3) begin
                                 if (cmd == 8'h01) begin
-                                    h_pw_we <= 1'b1; h_pw_a <= addr; h_pw_d <= {wacc, rx};
+                                    h_pw_we <= 1'b1; h_pw_a <= addr;
                                 end else begin
                                     h_dm_req <= 1'b1; h_dm_we <= 1'b1; h_dm_a <= addr;
-                                    h_dm_d <= {wacc, rx};
                                 end
                                 addr <= addr + 9'd1;
                             end
@@ -193,15 +195,16 @@ module loom_host (
                         end else begin                           // bi >= 3: prepare a data byte
                             grp <= grp + 2'd1;
                             case (grp)
-                                2'd0: begin
-                                    rdw <= nxw; tx_next <= nxw[31:24];
+                                2'd0: tx_next <= nxw[31:24];
+                                2'd1: tx_next <= nxw[23:16];
+                                2'd2: tx_next <= nxw[15:8];
+                                default: begin
+                                    // last byte latched: fetch the next word (lands in 2 cycles)
+                                    tx_next <= nxw[7:0];
                                     if (cmd == 8'h02) begin h_pr_re <= 1'b1; h_pw_a <= addr; end
                                     else begin h_dm_req <= 1'b1; h_dm_we <= 1'b0; h_dm_a <= addr; end
                                     addr <= addr + 9'd1;
                                 end
-                                2'd1: tx_next <= rdw[23:16];
-                                2'd2: tx_next <= rdw[15:8];
-                                default: tx_next <= rdw[7:0];
                             endcase
                         end
                     end
@@ -215,8 +218,8 @@ module loom_host (
                         if (bi == 8'd1) thr <= rx[1:0];
                         else begin
                             grp[0] <= ~grp[0];
-                            if (!grp[0]) hi_b <= rx;
-                            else begin h_push <= 1'b1; h_push_d <= {hi_b, rx}; end
+                            acc <= {acc[39:0], rx};
+                            if (grp[0]) h_push <= 1'b1;
                         end
                         tx_next <= 8'd4 - {5'd0, q_counts[3 * (bi == 8'd1 ? rx[1:0] : thr) +: 3]};
                     end
@@ -226,10 +229,10 @@ module loom_host (
                             grp <= (grp == 2'd2) ? 2'd0 : grp + 2'd1;
                             case (grp)
                                 2'd0: if (h_pop_v) begin
-                                          h_pop <= 1'b1; popw <= h_pop_d; tx_next <= 8'd1;
+                                          h_pop <= 1'b1; acc[15:0] <= h_pop_d; tx_next <= 8'd1;
                                       end else tx_next <= 8'd0;
-                                2'd1: tx_next <= popw[15:8];
-                                default: tx_next <= popw[7:0];
+                                2'd1: tx_next <= acc[15:8];
+                                default: tx_next <= acc[7:0];
                             endcase
                         end
                     end
@@ -252,12 +255,8 @@ module loom_host (
                         end
                     end
                     8'h40: begin                                 // pin registers
-                        if (bi <= 8'd5) pinacc <= {pinacc[31:0], rx};
-                        if (bi == 8'd6) begin
-                            h_pins_we <= 1'b1;
-                            h_pins_out <= pinacc[35:16];
-                            h_pins_oe <= {pinacc[11:0], rx};
-                        end
+                        if (bi <= 8'd6) acc <= {acc[39:0], rx};
+                        if (bi == 8'd6) h_pins_we <= 1'b1;
                     end
                     8'h50: begin
                         if (bi == 8'd1) h_ev_set <= rx;
@@ -269,6 +268,6 @@ module loom_host (
             end
         end
     end
-    wire _unused = &{tsh[7], rdw[31:24], pinacc[39:36], 1'b0};
+    wire _unused = &{tsh[7], acc[47:44], 1'b0};
 endmodule
 `default_nettype wire

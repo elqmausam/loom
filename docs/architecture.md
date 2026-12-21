@@ -7,7 +7,7 @@ exactly predictable timing. A line-coding unit does the bit-level work that firm
 for, and a capture-and-replay engine records unknown signals so that firmware can study them,
 replay them, or answer them.
 
-Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (about 1.0 mm²), 60 MHz clock.
+Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 40 MHz build target.
 
 ## 1. Design goals
 
