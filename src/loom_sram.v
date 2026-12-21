@@ -1,7 +1,8 @@
-// 512 x 32 single-port SRAM with bit-write mask.
-// Behavioural model for simulation; the IHP macro RM_IHPSG13_1P_512x32_c2_bm_bist on the chip.
-// Same timing as the macro: read data appears in the cycle after the read and holds until the
-// next read.
+// 512 x 32 single-port SRAM with bit-write mask: the IHP macro RM_IHPSG13_1P_512x32_c2_bm_bist.
+// The macro instance is called "mem": config.json places core.pmem.mem and core.dmem.mem.
+// Read data appears in the cycle after the read and holds until the next read.
+// LOOM_BEHAV_SRAM swaps in a plain behavioural array with the same timing (used by the fast
+// model-comparison benches in verif/; the cocotb tests use IHP's own macro model).
 `default_nettype none
 
 module loom_sram (
@@ -13,7 +14,7 @@ module loom_sram (
     input  wire [31:0] bm,       // bit-write mask (1 = write this bit)
     output wire [31:0] dout
 );
-`ifdef LOOM_SRAM_MACRO
+`ifndef LOOM_BEHAV_SRAM
     RM_IHPSG13_1P_512x32_c2_bm_bist mem (
         .A_CLK(clk), .A_MEN(en), .A_WEN(en & we), .A_REN(en & ~we), .A_ADDR(addr),
         .A_DIN(din), .A_DLY(1'b1), .A_DOUT(dout), .A_BM(bm),

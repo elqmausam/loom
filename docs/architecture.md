@@ -179,8 +179,10 @@ threads.** The longest logic path is about 2.9 ns before wiring, against 16.7 ns
 
 ## 13. Status and open questions
 
-Done (week 1): frozen ISA, cycle-exact golden model, assembler, UART/SPI/I2C programs with 91
-passing tests against independent device models, early synthesis (4 threads).
+Done: frozen ISA (v1.1), cycle-exact golden model, assembler, protocol programs with 96 passing
+tests against independent device models; RTL for the whole chip, cycle-exact with the model
+(LCU: 2 million random cycles; core: 222 scenarios); SPI host port and Tiny Tapeout top with
+cocotb tests through the pins; two IHP SRAM macros configured for the build.
 
 Open:
 - Capture memory is one-port, so capture and replay can't run at once (no "replay a stimulus

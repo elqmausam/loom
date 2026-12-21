@@ -24,8 +24,25 @@ module loom_core (
     input  wire [1:0]  h_pc_t,
     input  wire [8:0]  h_pc,
     input  wire        h_pw_we,      // program memory write (threads should be stopped)
+    input  wire        h_pr_re,      // program memory read at h_pw_a; data on h_p_q next cycle
     input  wire [8:0]  h_pw_a,
     input  wire [31:0] h_pw_d,
+    output wire [31:0] h_p_q,
+    input  wire        h_dm_req,     // data memory access, served in a cycle the core leaves free
+    input  wire        h_dm_we,
+    input  wire [8:0]  h_dm_a,
+    input  wire [31:0] h_dm_d,
+    output reg         h_dm_gnt,     // this cycle; read data on h_dm_q next cycle
+    output wire [31:0] h_dm_q,
+    input  wire        h_pins_we,    // write the pin registers (safe levels before starting)
+    input  wire [19:0] h_pins_out,
+    input  wire [19:0] h_pins_oe,
+    input  wire [7:0]  h_ev_set,
+    input  wire [7:0]  h_ev_clr,
+    output wire [7:0]  ev_out,
+    output wire [23:0] q_counts,     // {host-out count t3..t0, host-in count t3..t0}, 3 bits each
+    input  wire [1:0]  dbg_pc_t,
+    output wire [8:0]  dbg_pc,
     input  wire        h_push,       // push to a thread's host-in FIFO
     input  wire [1:0]  h_push_t,
     input  wire [15:0] h_push_d,
@@ -45,7 +62,7 @@ module loom_core (
     output wire [15:0] dbg_r_val
 );
     localparam [5:0]
-        NOP = 6'h00, HALT = 6'h01, LI = 6'h02, EVSET = 6'h03, EVCLR = 6'h04, EVWAIT = 6'h05,
+        HALT = 6'h01, LI = 6'h02, EVSET = 6'h03, EVCLR = 6'h04, EVWAIT = 6'h05,
         LDM = 6'h06, STM = 6'h07, JMP = 6'h18, CALL = 6'h19, RET = 6'h1A, DJNZ = 6'h1B,
         BEQ = 6'h1C, BNE = 6'h1D, BLT = 6'h1E, BGE = 6'h1F, BEQI = 6'h20, BNEI = 6'h21,
         BBS = 6'h22, BBC = 6'h23, BPS = 6'h24, BPC = 6'h25, BTZ = 6'h26, BQE = 6'h27,
@@ -82,8 +99,9 @@ module loom_core (
     // ------------------------------------------------------------------ program memory
     wire [1:0]  ft = t + 2'd1;                // thread that executes next cycle
     wire [31:0] insn;
-    loom_sram pmem (.clk(clk), .en(1'b1), .we(h_pw_we), .addr(h_pw_we ? h_pw_a : pc[ft]),
+    loom_sram pmem (.clk(clk), .en(1'b1), .we(h_pw_we), .addr((h_pw_we | h_pr_re) ? h_pw_a : pc[ft]),
                     .din(h_pw_d), .bm(32'hFFFF_FFFF), .dout(insn));
+    assign h_p_q = insn;
 
     // ------------------------------------------------------------------ data memory
     reg        dm_en, dm_we;
@@ -92,6 +110,7 @@ module loom_core (
     wire [31:0] dm_q;
     loom_sram dmem (.clk(clk), .en(dm_en), .we(dm_we), .addr(dm_a), .din(dm_d), .bm(dm_bm),
                     .dout(dm_q));
+    assign h_dm_q = dm_q;
 
     // ------------------------------------------------------------------ queues
     // q 0-3: shared channels; host-in and host-out FIFOs per thread
@@ -102,18 +121,22 @@ module loom_core (
     wire [15:0] ho_head [0:3];
     wire [3:0]  ch_empty, ch_full, hi_empty, hi_full, ho_empty, ho_full;
     genvar gi;
+    wire [2:0] hi_cnt [0:3];
+    wire [2:0] ho_cnt [0:3];
     generate for (gi = 0; gi < 4; gi = gi + 1) begin : q
-        wire [2:0] c0, c1, c2;
+        wire [2:0] c0;
+        wire _unused_c0 = &{c0, 1'b0};
         loom_fifo ch (.clk(clk), .rst_n(rst_n), .push(ch_push[gi]), .din(q_wd), .pop(ch_pop[gi]),
                       .head(ch_head[gi]), .empty(ch_empty[gi]), .full(ch_full[gi]), .count(c0));
         loom_fifo hi (.clk(clk), .rst_n(rst_n), .push(h_push && h_push_t == gi), .din(h_push_d),
                       .pop(hi_pop[gi]), .head(hi_head[gi]), .empty(hi_empty[gi]),
-                      .full(hi_full[gi]), .count(c1));
+                      .full(hi_full[gi]), .count(hi_cnt[gi]));
         loom_fifo ho (.clk(clk), .rst_n(rst_n), .push(ho_push[gi]), .din(q_wd),
                       .pop(h_pop && h_pop_t == gi), .head(ho_head[gi]), .empty(ho_empty[gi]),
-                      .full(ho_full[gi]), .count(c2));
+                      .full(ho_full[gi]), .count(ho_cnt[gi]));
     end endgenerate
     assign h_push_ok = !hi_full[h_push_t] || hi_pop[h_push_t];
+    assign q_counts = {ho_cnt[3], ho_cnt[2], ho_cnt[1], ho_cnt[0], hi_cnt[3], hi_cnt[2], hi_cnt[1], hi_cnt[0]};
     assign h_pop_v = !ho_empty[h_pop_t];
     assign h_pop_d = ho_head[h_pop_t];
 
@@ -177,6 +200,9 @@ module loom_core (
     function [15:0] alu(input [2:0] f, input [15:0] x, input [15:0] y);
         integer k;
         reg [4:0] n;
+        /* verilator lint_off UNUSEDSIGNAL */
+        reg [4:0] ri;
+        /* verilator lint_on UNUSEDSIGNAL */
         begin
             case (f)
                 3'd0: alu = x + y;
@@ -189,8 +215,9 @@ module loom_core (
                 default: begin
                     n = (y[4:0] > 5'd16) ? 5'd16 : y[4:0];
                     alu = 16'd0;
+                    ri = 5'd0;
                     for (k = 0; k < 16; k = k + 1)
-                        if (k < n) alu[n - 1 - k] = x[k];
+                        if (k < {27'd0, n}) begin ri = n - 5'd1 - k[4:0]; alu[ri[3:0]] = x[k]; end
                 end
             endcase
         end
@@ -208,6 +235,8 @@ module loom_core (
     reg [35:0] gmask;
     reg [15:0] y, gv;
     reg [16:0] wmask;
+    reg [35:0] gsh;
+    reg [31:0] gs32;
     reg        timeout, cond;
     reg [2:0]  qi;
     reg [8:0]  maddr;
@@ -224,7 +253,7 @@ module loom_core (
     // replay: apply an entry (Loom.replay_apply); also issues the next read this cycle
     `define PL_APPLY(ent) \
         begin \
-            n_pl_cur = (ent) >> 16; n_pl_applied = 1'b1; n_pl_left = n_pl_left - 16'd1; \
+            n_pl_cur = ent[31:16]; n_pl_applied = 1'b1; n_pl_left = n_pl_left - 16'd1; \
             n_pl_ptr = n_pl_ptr + 9'd1; \
             if (n_pl_left != 16'd0) begin \
                 n_pl_state = PL_RD; dm_en = 1'b1; dm_we = 1'b0; dm_a = n_pl_ptr; \
@@ -238,7 +267,7 @@ module loom_core (
         n_run = run_r[t]; n_halt = halt_r[t]; n_issued = issued[t];
         rw_v = 1'b0; rw_ldm = 1'b0; rw_half = 1'b0; rw_val = 16'd0;
         n_out = out_r; n_oe = oe_r; n_events = events;
-        gmask = 36'd0; y = 16'd0; gv = 16'd0; wmask = 17'd0; timeout = 1'b0; cond = 1'b0; qi = 3'd0; maddr = 9'd0;
+        gmask = 36'd0; y = 16'd0; gv = 16'd0; wmask = 17'd0; gsh = 36'd0; gs32 = 32'd0; timeout = 1'b0; cond = 1'b0; qi = 3'd0; maddr = 9'd0;
         ch_push = 4'd0; ch_pop = 4'd0; hi_pop = 4'd0; ho_push = 4'd0; q_wd = rb;
         l_cfg_we = 4'd0; l_req = 4'd0; l_take_done = 4'd0; l_take_buf = 4'd0; l_cancel = 4'd0;
         l_cfg_idx = fa; l_cfg_d = imm; l_req_kind = 2'd0; l_req_w = 16'd0;
@@ -293,15 +322,16 @@ module loom_core (
                     POE:  if (imm[4:0] < 5'd20) n_oe[imm[4:0]] = imm[5];
                     OUTP, OEP, INP: begin
                         gmask = ((36'd1 << ({1'b0, imm[8:5]} + 5'd1)) - 36'd1) << imm[4:0];
+                        gsh = {20'd0, ra} << imm[4:0];
                         if (op == INP) begin
                             rw_v = 1'b1;
                             wmask = (17'd1 << ({1'b0, imm[8:5]} + 5'd1)) - 17'd1;
-                            gv = ({12'd0, s} >> imm[4:0]);
-                            rw_val = gv & wmask[15:0];
+                            gs32 = {12'd0, s} >> imm[4:0];
+                            rw_val = gs32[15:0] & wmask[15:0];
                         end else if (op == OUTP)
-                            n_out = (out_r & ~gmask[19:0]) | (({20'd0, ra} << imm[4:0]) & gmask[19:0]);
+                            n_out = (out_r & ~gmask[19:0]) | (gsh[19:0] & gmask[19:0]);
                         else
-                            n_oe = (oe_r & ~gmask[19:0]) | (({20'd0, ra} << imm[4:0]) & gmask[19:0]);
+                            n_oe = (oe_r & ~gmask[19:0]) | (gsh[19:0] & gmask[19:0]);
                     end
                     WAITP: begin
                         if (!(pin_level(s, imm[4:0]) == imm[5] || (imm[6] && n_timer == 16'd0)))
@@ -471,6 +501,13 @@ module loom_core (
             endcase
             if (apply) `PL_APPLY(e)
         end
+
+        // ---- host access to the data memory, only when the core leaves the port free
+        h_dm_gnt = 1'b0;
+        if (h_dm_req && !dm_en) begin
+            h_dm_gnt = 1'b1;
+            dm_en = 1'b1; dm_we = h_dm_we; dm_a = h_dm_a; dm_d = h_dm_d; dm_bm = 32'hFFFF_FFFF;
+        end
     end
 
     // ------------------------------------------------------------------ outputs
@@ -488,7 +525,10 @@ module loom_core (
     assign pin_out = vo;
     assign pin_oe = ve;
 
+    wire _unused = &{gmask[35:20], wmask[16], gv, gsh[35:20], gs32[31:16], 1'b0};
     assign dbg_ex_v = ex_v;
+    assign ev_out = events;
+    assign dbg_pc = pc[dbg_pc_t];
     assign dbg_ex_t = t;
     assign dbg_ex_pc = pc[t];
     assign dbg_ex_done = done;
@@ -524,7 +564,9 @@ module loom_core (
             wb_v <= ex_v && done && rw_v; wb_ldm <= rw_ldm; wb_half <= rw_half;
             wb_idx <= {t, fa}; wb_val <= rw_val;
             if (wb_v) regs[wb_idx] <= wb_ldm ? (wb_half ? dm_q[31:16] : dm_q[15:0]) : wb_val;
-            out_r <= n_out; oe_r <= n_oe; events <= n_events;
+            out_r <= h_pins_we ? h_pins_out : n_out;
+            oe_r <= h_pins_we ? h_pins_oe : n_oe;
+            events <= (n_events | h_ev_set) & ~h_ev_clr;
             cap_on <= n_cap_on; cap_full <= n_cap_full; cap_mask <= n_cap_mask;
             cap_last <= n_cap_last; cap_dt <= n_cap_dt; cap_ptr <= n_cap_ptr;
             pl_on <= n_pl_on; pl_applied <= n_pl_applied; pl_state <= n_pl_state;

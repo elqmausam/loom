@@ -114,8 +114,6 @@ module loom_lcu (
     reg [1:0]  code, stuffm;
     reg [2:0]  K;
     reg [4:0]  dout, din, ck, bidx;
-    reg [5:0]  cidx;
-    integer    p;
 
     // -- helpers (combinational functions of the next-state variables) -----------
     function [31:0] mask_of(input [5:0] w);
@@ -204,7 +202,7 @@ module loom_lcu (
         n_overrun = overrun; n_just_ended = just_ended;
         n_ov_en = 20'd0; n_ov_out = 20'd0; n_ov_oe = 20'd0;
         top = 1'b0; b = 1'b0; lvl = 1'b0; prv = 1'b0; sym = 1'b0; sym_v = 1'b0;
-        advance = 1'b1; stop = 1'b0; od = 1'b0; bidx = 5'd0; cidx = 6'd0;
+        advance = 1'b1; stop = 1'b0; od = 1'b0; bidx = 5'd0;
         crc_go = 1'b0; crc_in = 1'b0; n_cmask = cmask_r; n_ctop = ctop_r;
 
         // ---- thread actions (LCU.write_cfg, request, take) -------------------------
@@ -436,6 +434,7 @@ module loom_lcu (
         end
     end
 
+    wire _unused = &{bidx[4], 1'b0};
     `undef CRC_BIT
     `undef NEXT_BIT
     `undef FINISH

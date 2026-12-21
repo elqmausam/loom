@@ -1,6 +1,6 @@
 """Which instructions a random-program seed executes (completed / stalled) in the model."""
 import collections, os, random, sys
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "sw"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw"))
 import gen_core_vectors as g
 from loom.model import Loom
 from loom import isa

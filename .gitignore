@@ -17,3 +17,8 @@ __pycache__/
 rtl/tb/lcu_vectors.txt
 rtl/tb/*.vvp
 rtl/tb/*.vvp
+verif/*.vvp
+verif/lcu_vectors.txt
+test/sim_build/
+test/results.xml
+test/*.fst

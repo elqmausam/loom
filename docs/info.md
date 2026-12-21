@@ -1,5 +1,4 @@
 <!---
-
 This file is used to generate your project datasheet. Please fill in the information below and delete any unused
 sections.
 
@@ -9,12 +8,35 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-Explain how your project works
+LOOM is a small processor built for bit-banging protocols. Four hardware threads take turns in
+one pipeline, one instruction each every 4 clock cycles, so a thread's timing is exact and never
+depends on what the other threads do. Each thread has a line-coding unit that shifts bits in and
+out at a programmable rate, with an optional clock pin (SPI, I2C, JTAG), NRZI and Manchester line
+codes, USB- and CAN-style bit stuffing, and a CRC of any polynomial up to 32 bits. A
+capture/replay engine records pin changes with cycle timestamps into a 512-word memory and can
+play them back exactly.
+
+Programs (512 x 32-bit words) are loaded over an SPI host port. Threads talk to the host and to
+each other through small FIFOs. See `docs/architecture.md` and `docs/isa.md` in the repository
+for the architecture and the full instruction set; `sw/` holds the assembler, the cycle-exact
+Python model and example programs (UART, SPI, I2C, USB-style line coding, CRC, four protocols at
+once).
 
 ## How to test
 
-Explain how to use your project
+Drive the host SPI port (mode 0, SCK up to clk/10) from the demo board's RP2350:
+
+1. `01 00 00 <words>`: write the program, assembled with `python3 -m loom.asm prog.s --json p.json`.
+2. `11 <thread> <pc hi> <pc lo>`: set each thread's start address.
+3. `10 <mask>`: start the threads.
+4. `20 <thread> <words>` / `21 <thread> 00 ...`: send words to a thread and read its replies.
+5. `30` returns status; its 7th reply byte is `0x4C` ('L').
+
+For example, `sw/examples/uart.s` sends the bytes it is given as UART 8N1 on `uio[2]` and
+receives on `ui[3]`; `sw/examples/i2c.s` is an I2C controller on `uio[0]` (SCL) and `uio[1]`
+(SDA). `test/test.py` shows the whole host sequence.
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+Pull-up resistors on the `uio` pins used for I2C (open drain), and on any `uio` pin used as an
+idle-high output (SPI CS, UART TX), so it stays high while the chip resets.

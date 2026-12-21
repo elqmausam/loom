@@ -17,13 +17,13 @@ import random
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "sw"))
+sys.path.insert(0, os.path.join(HERE, "..", "sw"))
 from loom import isa                                     # noqa: E402
 from loom.asm import assemble                            # noqa: E402
 from loom.model import Loom                              # noqa: E402
 from loom import devices as dv                           # noqa: E402
 
-EX = os.path.join(HERE, "..", "..", "sw", "examples")
+EX = os.path.join(HERE, "..", "sw", "examples")
 PRELUDE = 8
 
 
@@ -156,7 +156,7 @@ def scenario(name, rnd):
         prog = assemble(os.path.join(EX, "crc.s"))
         return prog, [], {0: [0x1021, 0, 16, 0, 0xFFFF, 1 | (1 << 11), 9] + list(b"123456789")}
     if name == "capture":
-        src = open(os.path.join(HERE, "..", "..", "sw", "tests", "test_system.py")).read()
+        src = open(os.path.join(HERE, "..", "sw", "tests", "test_system.py")).read()
         text = src.split('CAPTURE = """')[1].split('"""')[0]
         prog = assemble(text=text)
         drv = dv.UartDriver(8, 37, [0x48, 0x69], start=100, gap=1)

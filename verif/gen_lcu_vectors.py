@@ -7,7 +7,7 @@ import os
 import random
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "sw"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw"))
 from loom.model import LCU  # noqa: E402
 
 KINDS = {"tx": 0, "rx": 1, "trx": 2}

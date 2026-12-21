@@ -1,10 +1,15 @@
-# LOOM RTL
+# LOOM verification against the golden model
 
-| File | Block | Status |
+The RTL is in `src/` (Tiny Tapeout needs it there). These benches compare it with the Python
+model in `sw/`; `test/` holds Tiny Tapeout's cocotb test, which drives the chip through its pins.
+
+| File (in `src/`) | Block | Status |
 |---|---|---|
 | `loom_lcu.v` | line-coding unit (one per thread) | cycle-exact with `sw/loom/model.py`, 2,000,000 random cycles |
 | `loom_core.v` | threads, decode, ALU, queues, events, pins, capture, replay, 4 LCUs | cycle-exact with the model: 222 scenarios, 0 errors |
-| `loom_sram.v` | 512 x 32 SRAM (IHP macro or behavioural) and the depth-4 FIFO | |
+| `loom_sram.v` | 512 x 32 SRAM (IHP macro; behavioural with `LOOM_BEHAV_SRAM`) and the depth-4 FIFO | |
+| `loom_host.v` | SPI host port (commands in the file header) | cocotb: `test/` |
+| `tt_um_loom.v` | Tiny Tapeout top: pins, reset synchroniser | cocotb: `test/` |
 
 ## Checking the LCU against the golden model
 
@@ -14,7 +19,7 @@ every output for each cycle. `tb/tb_lcu.v` replays the inputs into the RTL and c
 outputs every cycle: pin overlays, busy flags, received words, buffer, CRC, error flags.
 
 ```
-cd rtl/tb
+cd verif
 ./run_lcu_seeds.sh 1 40 50000        # 40 seeds x 50,000 cycles, about a minute
 python3 coverage.py 7 40000 /tmp/v.txt   # which LCU paths a seed exercises
 ```
@@ -37,7 +42,7 @@ random pin activity, random host traffic; every instruction completes across the
 `python3 core_coverage.py 20 5000`).
 
 ```
-cd rtl/tb
+cd verif
 ./run_core.sh uart 1 8000          # one scenario
 ./run_core_all.sh 200 5000         # all scenarios x 3 seeds + 200 random seeds, ~2.5 minutes
 ```

@@ -20,7 +20,10 @@ module tb_core;
     wire [8:0] dbg_ex_pc;
     loom_core dut(.clk(clk), .rst_n(rst_n), .pin_in(pin_in), .pin_out(pin_out), .pin_oe(pin_oe),
         .h_start(h_start), .h_stop(h_stop), .h_pc_we(h_pc_we), .h_pc_t(h_pc_t), .h_pc(h_pc),
-        .h_pw_we(h_pw_we), .h_pw_a(h_pw_a), .h_pw_d(h_pw_d), .h_push(h_push), .h_push_t(h_push_t),
+        .h_pw_we(h_pw_we), .h_pr_re(1'b0), .h_pw_a(h_pw_a), .h_pw_d(h_pw_d), .h_p_q(),
+        .h_dm_req(1'b0), .h_dm_we(1'b0), .h_dm_a(9'd0), .h_dm_d(32'd0), .h_dm_gnt(), .h_dm_q(),
+        .h_pins_we(1'b0), .h_pins_out(20'd0), .h_pins_oe(20'd0), .h_ev_set(8'd0), .h_ev_clr(8'd0),
+        .ev_out(), .q_counts(), .dbg_pc_t(2'd0), .dbg_pc(), .h_push(h_push), .h_push_t(h_push_t),
         .h_push_d(h_push_d), .h_push_ok(h_push_ok), .h_pop(h_pop), .h_pop_t(h_pop_t),
         .h_pop_v(h_pop_v), .h_pop_d(h_pop_d), .running(running), .halted(halted),
         .dbg_ex_v(dbg_ex_v), .dbg_ex_t(dbg_ex_t), .dbg_ex_pc(dbg_ex_pc), .dbg_ex_done(dbg_ex_done),

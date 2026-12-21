@@ -1,6 +1,6 @@
 """Run the vector generator with counters on the model's LCU paths (printed to stderr)."""
 import collections, io, os, sys, contextlib
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "sw"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw"))
 from loom import model
 import gen_lcu_vectors as g
 
