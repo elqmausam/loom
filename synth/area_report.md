@@ -37,12 +37,12 @@ so nothing is optimized across block boundaries.
 
 ## Does it fit?
 
-- An 8x4 IHP tile is about 1728 × 632 µm ≈ 1.09 mm² (extrapolated from the 1x1, 1x2 and 2x2
-  sizes; the template's GDS run will report the exact figure).
+- An 8x4 IHP tile is 1724.16 × 710.64 µm = 1.225 mm² (measured: LEF from the template's
+  GDS run on the IHP shuttle branch).
 - After the two SRAM macros and ~0.05 mm² for macro halos and power straps, and at a
-  60% placement density, about **0.53 mm²** of standard cells fit.
-- 4 threads: 0.31 mm² of cells = **59%** of that. Fits, with room for the real RTL to grow.
-- 8 threads: 0.55 mm² = **104%**. Does not fit.
+  60% placement density, about **0.61 mm²** of standard cells fit.
+- 4 threads: 0.31 mm² of cells = **51%** of that. Fits, with room for the real RTL to grow.
+- 8 threads: 0.55 mm² = **90%**. Too close: no margin for the real RTL, routing or timing fixes.
 
 **Decision: 4 threads.**
 
@@ -56,3 +56,16 @@ against 16.7 ns at 60 MHz. Wires will add to this, but the margin is large.
 - Register file in latches (`sg13g2_dlhq_1`, 30.8 µm² vs 49.0 µm² per bit): saves ~10,000 µm².
 - Host FIFOs depth 2 instead of 4: saves ~15,000 µm².
 - Capture SRAM 256 × 32 instead of 512 × 32 (236.8 × 118.78 µm): saves ~51,000 µm².
+
+## Update 21 Dec: real LCU RTL
+
+`rtl/loom_lcu.v` (cycle-exact with the model, 2 million random cycles compared) synthesizes to
+**48,235 µm²**, 52% more than the area model's 31,685 µm². It holds more state: the
+registered thread interface, CRC masks, the receive buffer and its flags.
+
+With 4 real LCUs, standard-cell logic becomes about **378,848 µm²** = 62% of the
+0.61 mm² that fits. Still comfortable, and 4 threads remains the decision.
+
+Timing of the LCU (ABC, typical corner, no wires): 10.1 ns without buffering, **5.0 ns** with
+buffering and gate sizing as the real flow does. The thread-to-LCU register keeps instruction
+decode out of this path.

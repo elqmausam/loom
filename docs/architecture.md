@@ -142,8 +142,8 @@ with a synchronised handshake into the core:
 | **Total (first estimate)** | **~0.46 mm² of ~1.0 mm²** |
 
 Early synthesis with the IHP SG13G2 cell library (`synth/area_report.md`) gives 0.31 mm² of
-standard cells plus 0.16 mm² of SRAM, 0.47 mm² in all, for 4 threads. That uses about 59% of the
-cell area that fits in an 8x4 tile at 60% density. 8 threads would need 104%. **LOOM has 4
+standard cells plus 0.16 mm² of SRAM, 0.47 mm² in all, for 4 threads. That uses about 51% of the
+cell area that fits in an 8x4 tile at 60% density. 8 threads would need 90%, leaving no margin. **LOOM has 4
 threads.** The longest logic path is about 2.9 ns before wiring, against 16.7 ns at 60 MHz.
 
 ## 10. Verification plan

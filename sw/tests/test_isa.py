@@ -302,3 +302,55 @@ def test_memory():
 def test_gets():
     m = run(".entry 2 g\ng: gets r1, TID\ngets r2, CYC_LO\nhalt", 100, )
     assert m.th[2].r[1] == 2 and m.th[2].r[2] == 6     # second instruction runs at cycle 6
+
+
+# ------------------------------------------------------------------ LCU timeout and cancel
+def test_rx_timeout_returns_and_cancels():
+    """RX with the timeout flag gives up when the timer runs out: the thread moves on,
+    rd is unchanged and the LCU is idle again."""
+    m = run("""
+    cfgi  BRD, 8
+    cfgi  PINS, pins(0, 8, 0, 1)      ; edge start on pin 8, which never falls (pull-up)
+    li    r1, 0x1234
+    tset  50
+    rx    r1, 8, 1
+    btz   timed_out
+    li    r7, 1
+    halt
+timed_out:
+    li    r7, 2
+    gets  r6, STATUS
+    halt
+""", 800)
+    r = m.th[0].r
+    assert m.th[0].halted and r[7] == 2 and r[1] == 0x1234
+    assert not (r[6] & isa.ST_LCU_BUSY)
+
+
+def test_rx_without_timeout_waits_forever():
+    m = run("cfgi PINS, pins(0, 8, 0, 1)\nrx r1, 8\nhalt", 2000)
+    assert not m.th[0].halted and m.th[0].lcu.busy()
+
+
+def test_mode_write_cancels_transfer():
+    m = run("""
+    cfgi  BRD, 1000
+    cfgi  PINS, pins(13)
+    li    r1, 0xFF
+    tx    r1, 16                      ; 16,000 cycles
+    wait  5
+    cfgi  MODE, 0                     ; cancels it
+    wait  2
+    gets  r6, STATUS
+    halt
+""", 400)
+    assert m.th[0].halted and not (m.th[0].r[6] & isa.ST_LCU_BUSY)
+
+
+def test_tx_first_bit_two_cycles_after_instruction():
+    """TX executed in cycle e reaches the LCU in e+1; the first bit is on the pin from e+2."""
+    rec = Recorder([13])
+    m = load("cfgi BRD, 8\ncfgi PINS, pins(13)\nli r1, 1\ntx r1, 1\nhalt", devices=[rec])
+    m.run(100)
+    (c, v), *_ = rec.edges()
+    assert (c, v) == (3 * 4 + 2, 1)        # TX is the 4th instruction: cycle 12

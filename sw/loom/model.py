@@ -49,6 +49,31 @@ class LCU:
         self.just_ended = False
         self.prev_sym = (1, 1)
         self.cur_sym = None
+        self.queued = []          # thread actions from this cycle
+        self.delayed = []         # thread actions from the previous cycle, applied now
+
+    # --- thread side: config writes, requests and cancels reach the LCU one cycle later
+    def q_cfg(self, idx, v):
+        self.queued.append(("cfg", idx, v))
+
+    def q_req(self, hold):
+        self.queued.append(("req", hold))
+
+    def q_cancel(self):
+        self.queued.append(("cancel",))
+
+    def pending(self):
+        return bool(self.queued or self.delayed)
+
+    def apply_delayed(self):
+        acts, self.delayed, self.queued = self.delayed, self.queued, []
+        for a in acts:
+            if a[0] == "cfg":
+                self.write_cfg(a[1], a[2])
+            elif a[0] == "req":
+                self.hold = a[1]
+            else:
+                self.abort()
 
     # --- configuration ----------------------------------------------------
     def reset_line_state(self):
@@ -68,6 +93,7 @@ class LCU:
         elif idx == isa.CFG_MODE:
             self.mode = v
             self.reset_line_state()
+            self.abort()                         # writing MODE cancels any transfer
         elif idx == isa.CFG_POLY_LO:
             self.poly = (self.poly & 0xFFFF0000) | v
         elif idx == isa.CFG_POLY_HI:
@@ -84,6 +110,11 @@ class LCU:
             self.resync = bool(v >> 10 & 1)
             self.rx_buf = None
             self.overrun = 0
+
+    def abort(self):
+        self.active = False
+        self.hold = None
+        self.just_ended = False
 
     def crc_mask(self):
         return (1 << self.crcw) - 1
@@ -133,7 +164,7 @@ class LCU:
         return [bit(w, i) for i in range(n)]
 
     def stuff_due_tx(self):
-        if self.stuff == STUFF_OFF or self.K == 0:
+        if self.stuff not in (STUFF_ONES, STUFF_EQUAL) or self.K == 0:   # 3 = reserved = off
             return False
         return self.tx_run >= self.K
 
@@ -201,6 +232,7 @@ class LCU:
     def step(self, sync_level):
         """Advance one cycle.  Returns the overlay {pin: (out, oe)} that becomes visible
         on the pins in the next cycle."""
+        self.apply_delayed()
         if not self.active and self.hold is not None:
             self.start()
         if not self.active:
@@ -312,7 +344,7 @@ class LCU:
         return False
 
     def rx_stuff_due(self):
-        if self.stuff == STUFF_OFF or self.K == 0:
+        if self.stuff not in (STUFF_ONES, STUFF_EQUAL) or self.K == 0:
             return False
         return self.rx_run >= self.K
 
@@ -642,30 +674,43 @@ class Loom:
             r[a] = self.gets(t, imm & 15, s)
             return True, pc1
         if op == "CFGI":
-            lcu.write_cfg(a, imm)
+            lcu.q_cfg(a, imm)
             return True, pc1
         if op == "CFG":
-            lcu.write_cfg(a, r[b])
+            lcu.q_cfg(a, r[b])
             return True, pc1
         if op == "TX":
             if lcu.hold is not None:
                 return False, t.pc
-            lcu.hold = ("tx", r[b], (imm & 15) + 1)
+            lcu.q_req(("tx", r[b], (imm & 15) + 1))
             return True, pc1
+        timeout = (op in ("RX", "TRX")) and bool(imm >> 4 & 1) and t.timer == 0
         if op == "RX" and lcu.rxcont:
             if lcu.rx_buf is not None:
                 r[a] = lcu.rx_buf & M16
                 lcu.rx_buf = None
                 return True, pc1
+            if timeout:
+                lcu.q_cancel()
+                return True, pc1
             if not lcu.busy():
-                lcu.hold = ("rx", 0, (imm & 15) + 1)
+                lcu.q_req(("rx", 0, (imm & 15) + 1))
             return False, t.pc
         if op in ("RX", "TRX"):
+            if t.issued and not lcu.busy() and lcu.done_word is not None:
+                r[a] = lcu.done_word & M16
+                lcu.done_word = None
+                t.issued = False
+                return True, pc1
+            if timeout:                          # give up: cancel the transfer, rd unchanged
+                lcu.q_cancel()
+                t.issued = False
+                return True, pc1
             if not t.issued:
                 if lcu.busy():
                     return False, t.pc
                 kind = "rx" if op == "RX" else "trx"
-                lcu.hold = (kind, r[b] if op == "TRX" else 0, (imm & 15) + 1)
+                lcu.q_req((kind, r[b] if op == "TRX" else 0, (imm & 15) + 1))
                 lcu.done_word = None
                 t.issued = True
                 return False, t.pc

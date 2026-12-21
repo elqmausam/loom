@@ -328,9 +328,13 @@ class Assembler:
         elif fmt == "TXF":
             need(2); b, imm = reg(ops[0]), val(ops[1], 1, 16, "bit count") - 1
         elif fmt == "RXF":
-            need(2); a, imm = reg(ops[0]), val(ops[1], 1, 16, "bit count") - 1
+            need(3, 2); a, imm = reg(ops[0]), val(ops[1], 1, 16, "bit count") - 1
+            if len(ops) == 3:
+                imm |= val(ops[2], 0, 1, "timeout flag") << 4
         elif fmt == "TRXF":
-            need(3); a, b, imm = reg(ops[0]), reg(ops[1]), val(ops[2], 1, 16, "bit count") - 1
+            need(4, 3); a, b, imm = reg(ops[0]), reg(ops[1]), val(ops[2], 1, 16, "bit count") - 1
+            if len(ops) == 4:
+                imm |= val(ops[3], 0, 1, "timeout flag") << 4
         elif fmt == "PUSH":
             need(2); imm, b = val(ops[0], 0, 4, "queue"), reg(ops[1])
         elif fmt == "PULL":

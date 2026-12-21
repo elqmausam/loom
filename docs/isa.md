@@ -1,4 +1,7 @@
-# LOOM instruction set (v1.0, frozen 20 Dec 2026)
+# LOOM instruction set (v1.1, 21 Dec 2026)
+
+Changes since v1.0: `RX`/`TRX` timeout flag; writing `MODE` cancels a transfer; thread
+actions reach the LCU one cycle after the instruction; stuffing mode 3 is reserved (off).
 
 The golden model (`sw/loom/model.py`) is the executable form of this document. Where the two
 disagree, it's a bug to fix in one of them; the test suite (`sw/tests`) pins the behaviour.
@@ -57,7 +60,10 @@ pin levels of cycle `c − 2`.
 4. The timer decrements by 1 at the start of each of the thread's slots, down to 0. `TSET n`
    then `TWAIT`: the instruction after `TWAIT` runs exactly `n + 1` slots after `TSET`, unless
    the code in between takes longer. `WAIT n` takes `n + 1` slots plus its delay field.
-5. Nothing another thread does can change when a thread's instructions run. The only shared
+5. `CFG`/`CFGI`, `TX`, `RX` and `TRX` reach the thread's LCU one cycle after the instruction
+   runs (a pipeline register between decode and the LCU). Taking a received word is immediate.
+   Threads act only every 4 cycles, so this costs nothing but one cycle of latency.
+6. Nothing another thread does can change when a thread's instructions run. The only shared
    resources (queues, events, memory, pins) are touched by one thread per cycle, by
    construction. `tests/test_system.py::test_timing_independent_of_other_threads` checks this.
 
@@ -86,7 +92,7 @@ pin levels of cycle `c − 2`.
 | PV | `imm[4:0]`=pin, `imm[5]`=value |
 | RPW | `a`=reg, `imm[4:0]`=first pin, `imm[8:5]`=width − 1 |
 | WP | `imm[4:0]`=pin, `imm[5]`=level, `imm[6]`=use timer as timeout |
-| TXF / RXF / TRXF | `a`=rd, `b`=rs, `imm[3:0]`=bits − 1 |
+| TXF / RXF / TRXF | `a`=rd, `b`=rs, `imm[3:0]`=bits − 1, `imm[4]`=timeout (RX, TRX) |
 | MEM | `a`=data reg, `b`=address reg, `imm[9:1]`=offset, `imm[0]`=half (0 = bits 15:0) |
 | CAP | `b`=pin-mask reg, `imm[8:0]`=start address |
 | PLAY | `a`=count reg, `b`=address reg, `imm`=pin mask (p0–p15) |
@@ -127,8 +133,8 @@ pin levels of cycle `c − 2`.
 | 37 | `CAPSTOP` | – | stop capture and replay |
 | 38/39 | `CFGI idx, imm` / `CFG idx, rs` | | write LCU configuration register idx (section 6) |
 | 3A | `TX rs, n` | TXF | queue n bits of rs for transmit; blocks only if a word is already waiting |
-| 3B | `RX rd, n` | RXF | receive n bits into rd |
-| 3C | `TRX rd, rs, n` | TRXF | send n bits of rs and receive n bits at once (SPI, I2C, CAN readback) |
+| 3B | `RX rd, n [, t]` | RXF | receive n bits into rd; t = 1: give up when the timer reaches 0 |
+| 3C | `TRX rd, rs, n [, t]` | TRXF | send n bits of rs and receive n bits at once (SPI, I2C, CAN readback); t as for `RX` |
 | 3D | `PUSH q, rs` | | q = 0–3 channel, 4 = this thread's host-out FIFO |
 | 3E | `PULL rd, q` | | q = 0–3 channel, 4 = this thread's host-in FIFO |
 | 3F | `PLAY ra, rb, mask` | PLAY | replay ra entries from address rb on the pins in mask |
@@ -149,7 +155,7 @@ form; `mov rd, rs`; `beq rd, 5, t` becomes `BEQI`; `cfg MODE, 0x1234` becomes `C
 |---|---|---|
 | 0 | `PINS` | `[4:0]` data out pin, `[9:5]` data in pin, `[14:10]` clock pin, `[15]` ESTART |
 | 1 | `BRD` | clock cycles per bit (minimum 4) |
-| 2 | `MODE` | see below; writing MODE also resets NRZI levels and stuffing counters |
+| 2 | `MODE` | see below; writing MODE resets NRZI levels and stuffing counters and cancels any transfer |
 | 3/4 | `POLY_LO` / `POLY_HI` | CRC polynomial (bit k = coefficient of x^k; leading term implied) |
 | 5/6 | `INIT_LO` / `INIT_HI` | CRC initial value; writing `INIT_LO` loads it into the CRC register |
 | 7 | `AUX` | `[5:0]` CRC width (1–32), `[8]` RXCONT, `[9]` SEAMLESS, `[10]` RESYNC |
@@ -162,7 +168,7 @@ form; `mov rd, rs`; `beq rd, 5, t` becomes `BEQI`; `cfg MODE, 0x1234` becomes `C
 | 1 | `CLK` | drive a clock on the clock pin |
 | 2, 3 | `CPOL`, `CPHA` | SPI clock polarity and phase |
 | 5:4 | code | 0 NRZ, 1 `NRZI` (0 = transition), 2 `MANCH` (1 = low→high) |
-| 7:6 | stuff | 0 off, 1 `STUFF_ONES` (insert 0 after K ones: USB), 2 `STUFF_EQUAL` (insert complement after K equal bits: CAN) |
+| 7:6 | stuff | 0 off (3 reserved, also off), 1 `STUFF_ONES` (insert 0 after K ones: USB), 2 `STUFF_EQUAL` (insert complement after K equal bits: CAN) |
 | 10:8 | K | stuffing run length |
 | 11 | `CRC` | feed every data bit (not stuffed bits) through the CRC |
 | 12, 13 | `ODD`, `ODC` | data pin / clock pin open drain |
@@ -171,8 +177,9 @@ form; `mov rd, rs`; `beq rd, 5, t` becomes `BEQI`; `cfg MODE, 0x1234` becomes `C
 
 ### Bit timing
 
-A transfer accepted in cycle `e` puts its first bit on the pins from cycle `e + 1`. Each bit
-lasts `BRD` cycles. With `h = BRD/2` and `q = BRD/4` (rounded down):
+A `TX`/`RX`/`TRX` executed in cycle `e` reaches the LCU in cycle `e + 1`. If the LCU is idle the
+transfer starts then, and its first bit is on the pins from cycle `e + 2`. Each bit lasts `BRD`
+cycles. With `h = BRD/2` and `q = BRD/4` (rounded down):
 
 - **Unclocked** (UART, USB, CAN, Ethernet): data changes at the start of each bit (Manchester:
   first half `!b`, second half `b`). Receive samples at offset `h` (Manchester: `h + q`).
@@ -199,6 +206,13 @@ lasts `BRD` cycles. With `h = BRD/2` and `q = BRD/4` (rounded down):
   `test_usb_rx_needs_resync` shows the same 2% error failing without it.
 - **TRX**: the timeline follows the transmitted bits. A sample is taken for every data bit and
   none for stuff bits.
+
+### Timeouts and cancelling
+
+A device that never answers must not hang a thread. With the timeout flag (`rx r1, 8, 1`),
+`RX`/`TRX` stop waiting when the thread's timer reaches 0: the transfer is cancelled, `rd` keeps
+its old value, and the program tests `BTZ`. The usual pattern is `tset N` before the `RX`.
+Writing `MODE` also cancels whatever the LCU is doing.
 
 ### CRC
 
