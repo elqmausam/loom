@@ -106,5 +106,6 @@
     ]
   ],
   "SYNTH_STRATEGY": "AREA 0",
-  "RUN_IRDROP_REPORT": false
+  "RUN_IRDROP_REPORT": false,
+  "RUN_POST_GRT_RESIZER_TIMING": true
 }
