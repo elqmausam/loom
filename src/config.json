@@ -105,5 +105,6 @@
       193.0
     ]
   ],
-  "SYNTH_STRATEGY": "AREA 0"
+  "SYNTH_STRATEGY": "AREA 0",
+  "RUN_IRDROP_REPORT": false
 }
