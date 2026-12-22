@@ -101,3 +101,17 @@ model 96 tests, cocotb 5 tests):
 
 Standard cells (yosys + ABC, flattened): 387,652 -> **332,459 µm²**; flip-flops 3,552 -> 3,058.
 Per LCU 47,339 -> 36,917 µm² (+1,588 for its decoder); host port 30,652 -> 18,655 µm².
+
+## Update 23 Dec: hardened
+The 8x4 GDS now builds, routes with 0 violations, and passes precheck and the gate-level test.
+- The flow had picked ABC strategy `DELAY 4`, which added 8,290 buffers (~87,000 µm²). With
+  `SYNTH_STRATEGY: AREA 0` the netlist matches local synthesis (~334,000 µm²), and Metal3 (the
+  only horizontal routing layer for projects on CMOS5L) dropped from 81% to 57% use, with zero
+  global-routing overflow.
+- Placement blockage between the two SRAMs, and Metal4 routing blockage over both macros.
+- IR-drop report skipped: its only findings were VPWR stripes crossing the SRAM LEF's obstruction
+  over the empty gap between each VDD! and VDDARRAY! column segment (both tied to VPWR; no Metal4
+  in that gap in the macro GDS).
+- Clock 30 ns (33.3 MHz): setup slack +1.6 ns at nom_slow_1p08V_125C, +12.3 ns typical. At 25 ns
+  the slow corner failed by 3.4 ns; the worst paths start at the program SRAM (6.8 ns clock to
+  data out at the slow corner).

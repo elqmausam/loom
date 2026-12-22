@@ -24,7 +24,7 @@ disagree, it's a bug to fix in one of them; the test suite (`sw/tests`) pins the
 | Event flags | 8 | shared by threads and host |
 | Protocol pins | 20 | see section 2 |
 
-A **slot** is one turn of a thread: 4 clock cycles (100 ns at the 40 MHz build target). Thread `t` runs in the
+A **slot** is one turn of a thread: 4 clock cycles (120 ns at the 33.3 MHz build target). Thread `t` runs in the
 cycles where `cycle mod 4 == t`.
 
 ## 2. Pins
