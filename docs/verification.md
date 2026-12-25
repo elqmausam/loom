@@ -1,0 +1,211 @@
+# Verifying LOOM
+
+This page explains how LOOM was checked, from the instruction set down to the layout, and what
+each check would have caught. Every number here can be reproduced with the commands shown.
+
+## Summary
+
+| Level | Check | Result |
+|---|---|---|
+| Specification | Cycle-exact Python golden model, 96 tests against reference devices that only watch pins | 96 / 96 pass |
+| Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
+| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 172 runs (≈1.1 M cycles), 0 errors |
+| Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
+| Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
+| Chip top level | cocotb drives the real Tiny Tapeout pins through the SPI host port | 5 / 5 pass on RTL |
+| Gate level | The same cocotb tests on the hardened netlist (Tiny Tapeout `gl_test`) | pass |
+| Lint | Verilator `-Wall` | clean |
+| Layout | Detailed routing DRC, LVS, Tiny Tapeout precheck | 0 violations; LVS match (27,500 devices, 27,336 nets); precheck pass |
+| Timing | Static timing after layout, 3 corners, 30 ns (33.3 MHz) | setup slack +1.6 ns (slow), +12.3 ns (typical), +18.4 ns (fast); hold met at all corners |
+
+## 1. The golden model comes first
+
+`sw/loom/model.py` is a cycle-exact model of the whole chip: the four-thread barrel, the
+instruction set, the line-coding units, the channels, events, capture and replay. The
+instruction set was frozen against this model before any Verilog was written, and every example
+program was written and debugged on it.
+
+The model is only useful if it is right, so its tests (`sw/tests/`) never trust it about itself.
+The reference devices in `sw/loom/devices.py` (UART monitor and driver, SPI target, I²C target
+with clock stretching, a logic recorder) see nothing but pin levels, cycle by cycle, like a real
+peripheral or a logic analyser. A wrong line-coding unit cannot pass by agreeing with itself.
+
+What the 96 tests cover:
+
+- **Instruction set** (`test_isa.py`): every instruction's result, flags and timing, including
+  the barrel rule that a thread runs exactly once every 4 cycles.
+- **Line coding** (`test_linecode.py`, `test_isa.py`): NRZI with USB bit stuffing against a
+  reference encoder, a USB receiver locked to a transmitter with a clock error, Manchester and
+  CAN-style stuffing loopbacks; CRC-5 (USB), CRC-8, CRC-16 (XMODEM, CCITT-FALSE) and CRC-32
+  against published check values; receive timeout; cancel by a MODE write.
+- **Protocols** (`test_uart.py`, `test_spi.py`, `test_i2c.py`): the example programs against the
+  reference devices: UART at every byte value, exact bit timing, tolerance to baud error and
+  framing errors; SPI in all four modes; I²C writes and reads with and without clock stretching,
+  address NACK, and SDA changing only while SCL is low.
+- **System** (`test_system.py`): four protocols at once (the `bridge.s` example); a thread's
+  timing does not change when the other three threads are busy; capture, edit and replay of a
+  recorded signal; the exact replay timing rule.
+
+```
+cd sw && python3 -m pytest -q        # 96 passed
+```
+
+Writing the model first also found design problems early, while they were cheap to fix:
+back-to-back UART frames needed a receiver that re-arms itself (RXCONT) and starts on the edge
+(ESTART); USB needed a bit clock that runs across words (SEAMLESS) and re-aligns on edges
+(RESYNC); a stuck line-coding unit needed a receive timeout and a cancel; one stuffing mode code
+had no defined meaning and is now "off"; replay timing was changed to suit a real SRAM.
+
+## 2. RTL against the model, cycle by cycle
+
+The Verilog in `src/` is checked against the model by replaying recorded vectors: the model
+writes down every input and every output for every cycle, a Verilog testbench feeds the same
+inputs to the RTL and compares every output, every cycle. Any difference, even one cycle early or
+late, is a failure. The benches are in `verif/` (Icarus Verilog).
+
+### Line-coding unit
+
+`verif/gen_lcu_vectors.py` drives the model's line-coding unit with constrained-random
+configurations, transfers, cancels and pin activity, at the chip's real rate of one thread action
+every 4 cycles. `verif/tb_lcu.v` compares all outputs every cycle: pin drive, busy flags, the
+received word, the receive buffer, the CRC and the error flags.
+
+```
+cd verif && ./run_lcu_seeds.sh 1 30 50000     # ALL SEEDS PASS, about a minute
+python3 coverage.py 7 40000 /tmp/v.txt        # which LCU paths one seed exercises
+```
+
+The random generator had to be tuned to reach the hard corners. It caps very long bit periods so
+that transfers finish, keeps edge-start receives on real pins, keeps the clock pin separate from
+the data pin, and forces the clock idle level only when the pins differ.
+
+### Whole core
+
+`verif/gen_core_vectors.py` runs the whole model (everything except the SPI host port) and
+records, every cycle, the input pins, the host traffic, the output pins and which instruction
+each thread executed. `verif/tb_core.v` replays this into `loom_core` and compares, every cycle,
+the pin outputs and the executed instruction (thread, program counter, completed or stalled). At
+the end it also compares every word the threads sent to the host and all 32 registers.
+
+Scenarios:
+
+- the six example programs with their reference devices (`uart`, `spi`, `i2c`, `usb`, `crc`,
+  `capture`), 3 seeds each, 8,000 cycles;
+- `bridge`: four protocols at once, 3 seeds, 30,000 cycles;
+- `capidle`: a 140,000-cycle capture that must write overflow entries;
+- `random`: constrained-random programs on all four threads with random pin activity and random
+  host traffic, 150 seeds, 5,000 cycles each.
+
+```
+cd verif && ./run_core_all.sh 150 5000        # 172 runs, 0 failing, about 2.5 minutes
+```
+
+### Coverage
+
+`verif/core_coverage.py` counts, over the random seeds, how often each instruction completes and
+stalls. All 62 instructions complete; in a 20-seed sample the rarest are `HALT` (4 times), `WAITR` (19)
+and `TSETR` (27). Every blocking instruction is also seen stalling
+(`EVWAIT`, `LDM`, `STM`, `PUSH`, `PULL`, `WAITP`, `TRX`, `RX`), which is where pipeline bugs hide.
+
+```
+python3 core_coverage.py 20 5000    # "never completed: []"
+```
+
+### Do the tests find bugs? Mutation testing
+
+A test bench that never fails proves little, so bugs were planted in the RTL on purpose and the
+benches were run against them. All 8 were caught.
+
+| Planted bug | Caught by | Bad cycles |
+|---|---|---|
+| Manchester sample point one cycle off | LCU bench | 9,107 |
+| Clocked data changing one cycle late | LCU bench | 463 |
+| Continuous receive losing its SEAMLESS flag | LCU bench | 4,554 |
+| Wait instruction losing its extra slots | core bench | caught |
+| Replay step of 0 not counting as 1 | core bench | caught |
+| `SHR` by 16 or more | core bench | caught |
+| `BTZ` reading the timer before its decrement | core bench, random seed 8 | caught |
+| Capture missing its overflow entry | core bench, `capidle` | caught |
+
+Two of the core bugs were not caught at first. Adding a bias towards small timer values in the
+random generator caught the `BTZ` bug, and the long `capidle` scenario caught the overflow bug.
+Both changes stayed in the regression.
+
+## 3. The chip on its real pins (cocotb)
+
+`test/test.py` treats the whole Tiny Tapeout design as a black box. A Python SPI host, written
+to the same command set the demo board's RP2350 will use, loads assembled programs through the
+pins, starts threads, talks to them through the host FIFOs and checks protocol traffic decoded
+straight off the output pins. The SRAMs use IHP's behavioural models.
+
+| Test | Checks |
+|---|---|
+| `test_status` | status command and chip ID byte (`0x4C`) |
+| `test_program_memory_and_echo_thread` | program load, thread start, host FIFO round trip |
+| `test_data_memory` | data SRAM written and read back over SPI; a thread reads what the host wrote |
+| `test_uart_example` | the unchanged `uart.s` example sends host bytes as UART 8N1, decoded from the pin |
+| `test_pins_and_events` | host control of pins and event flags |
+
+```
+cd test && make            # RTL: TESTS=5 PASS=5
+```
+
+The Tiny Tapeout `gl_test` job runs the same tests on the gate-level netlist after hardening,
+with the real standard cells, and passes.
+
+## 4. Physical verification and timing
+
+The design is hardened with Tiny Tapeout's flow (LibreLane, IHP SG13CMOS5L, 8×4 tiles, two
+512 × 32 IHP SRAM macros) in GitHub Actions.
+
+| Check | Result |
+|---|---|
+| Detailed routing | 0 DRC violations |
+| LVS (Netgen) | layout and netlist match: 27,500 devices, 27,336 nets |
+| Tiny Tapeout precheck | pass |
+| Antenna | 0 net, 0 pin violations |
+| Static timing, 30 ns | setup slack +1.6 ns at slow (1.08 V, 125 °C), +12.3 ns typical, +18.4 ns fast |
+| Hold | met at every corner (worst +0.04 ns, fast corner) |
+
+### Getting it to route
+
+The first hardening runs did not finish, and fixing them taught more than any other step. In
+order:
+
+1. **Build 1 ran out of time.** Detailed routing was still repairing violations when GitHub
+   stopped the job at 6 hours. The logic was cut by about 15% (two register-file read ports
+   instead of three, one shared thread-to-LCU action register, smaller host FIFOs) and the clock
+   target relaxed. Every change was re-checked against the model.
+2. **Builds 2 and 3 got stuck at about 5,600 violations, all Metal4 shorts, all over the data
+   SRAM.** The router was pushing signal wires through the memory. The log showed why: on CMOS5L
+   a Tiny Tapeout project routes on Metal2 to Metal4 only, so **Metal3 is the only horizontal
+   routing layer**, and each SRAM blocks Metal3 over its whole footprint. Metal3 was 81% used
+   with 2,422 overflowing cells, while Metal4 was 23% used. Spreading the cells out did not help.
+3. **The fix was in synthesis.** The flow had picked ABC strategy `DELAY 4`, which ended in a
+   buffering pass that added 8,290 buffers (about 87,000 µm²). The design had a lot of timing
+   slack, so these buffers were not needed. Switching to `AREA 0` brought synthesis down to match
+   a local Yosys run, Metal3 use fell from 81% to 57%, global routing overflow fell to zero, and
+   the whole build took 53 minutes instead of more than 5 hours.
+4. **A false power error.** The IR-drop report flagged shorts between the power stripes and the
+   SRAMs. The SRAM's real layout (GDS) shows why it is false: each power column is split into a
+   VDD! segment and a VDDARRAY! segment with an empty gap between them, which the abstract view
+   (LEF) covers with an obstruction. The stripe crosses that empty gap and joins the two
+   segments, which the design ties to VPWR anyway. The report was turned off; LVS and the
+   precheck still check the final layout.
+5. **Timing at the slow corner.** At 25 ns the slow corner failed by 3.4 ns. The worst paths
+   start at the program SRAM, which takes 6.8 ns from clock to data at 1.08 V and 125 °C. At
+   30 ns (33.3 MHz) every corner passes.
+
+Two layout fixes also stayed in: a placement blockage between the two SRAMs, so no logic can be
+trapped in the gap, and a Metal4 routing blockage over both macros. The full history is in
+`synth/area_report.md`.
+
+## 5. What is not verified yet
+
+- **Formal properties.** The plan in `docs/architecture.md` lists properties for SymbiYosys (a
+  thread's timing never depends on other threads; a bit period is always exactly the programmed
+  number of cycles). The cycle-exact comparison covers these behaviours in simulation, not as
+  proofs.
+- **The SPI host port against the model.** `loom_host.v` is checked by the cocotb tests, not by
+  cycle-exact comparison, because the model has no SPI port.
+- **Silicon and FPGA.** No hardware run yet.

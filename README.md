@@ -1,42 +1,111 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
 
-# Tiny Tapeout Verilog Project 
+# LOOM: a barrel-threaded protocol processor
 
-- [Read the documentation for project](docs/info.md)
+**LOOM is a tiny chip that speaks protocols in firmware.** Four hardware threads take turns in one
+pipeline, so each thread's timing is exact and can never be disturbed by the others. Each thread
+has a line-coding unit for the bit-level work that firmware is too slow for, and a capture and
+replay engine records unknown signals so firmware can study, replay or answer them.
 
-## What is Tiny Tapeout?
+Nothing protocol-specific is built into the silicon. Bit order, clocking, line code, bit
+stuffing, CRC polynomial and timing all come from the program, so LOOM can learn protocols after
+it is made.
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+Entry for the [Jane Street Protocol Emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/),
+built for Tiny Tapeout on IHP 130 nm (SG13CMOS5L), 8×4 tiles.
 
-To learn more and get started, visit https://tinytapeout.com.
+| | |
+|---|---|
+| Threads | 4, round-robin, one instruction each every 4 cycles, no stalls between threads |
+| Clock | 33.3 MHz (timing met at every corner after layout) |
+| Per thread | 8 × 16-bit registers, timer, delay, link register, line-coding unit |
+| Line coding | NRZ, NRZI, Manchester; clocked modes 0–3; open drain with clock stretching; USB/CAN bit stuffing; CRC/LFSR of any polynomial up to 32 bits |
+| Memory | 512 × 32 program SRAM, 512 × 32 data/capture SRAM (IHP macros) |
+| Threads talk via | 4 hardware channels, 8 event flags, the host FIFOs |
+| Pins | 20 protocol pins (8 bidirectional), any thread can use any pin |
+| Host | SPI target, driven by the Tiny Tapeout demo board's RP2350 |
 
-## Set up your Verilog project
+## What it runs today
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+Every example below is a plain assembly program in [`sw/examples/`](sw/examples), checked on the
+cycle-exact model against reference devices, and on the RTL cycle by cycle against the model.
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+| Program | What it shows | Size |
+|---|---|---|
+| [`uart.s`](sw/examples/uart.s) | UART 8N1 transmitter and receiver on two threads, framing errors reported | 26 words |
+| [`spi.s`](sw/examples/spi.s) | SPI controller, any mode, MSB first | 21 words |
+| [`i2c.s`](sw/examples/i2c.s) | I²C controller, open drain, clock stretching, NACK and repeated start | 60 words |
+| [`usb_phy.s`](sw/examples/usb_phy.s) | USB low-speed line coding: NRZI + bit stuffing, receiver that stays locked across bytes | 16 words |
+| [`crc.s`](sw/examples/crc.s) | Any CRC up to 32 bits, polynomial and width chosen by the host | 25 words |
+| [`bridge.s`](sw/examples/bridge.s) | **Four protocols at once:** UART in → SPI out and I²C out, plus an exact heartbeat | 59 words |
 
-## Enable GitHub actions to build the results page
+CAN-style bit stuffing and Manchester coding are also covered by the model tests
+(`sw/tests/test_linecode.py`).
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+## How it is verified
 
-## Resources
+The short version: a cycle-exact Python model came first, the Verilog is compared with it on every
+output in every cycle, and the chip is tested again on its real pins, before and after layout.
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+| Check | Result |
+|---|---|
+| Model tests against pin-level reference devices | 96 / 96 |
+| Line-coding unit vs model, constrained random | 1.5 M cycles, 0 mismatches |
+| Whole core vs model (examples + 150 random programs) | 172 runs, 0 errors, all 62 instructions covered |
+| Planted bugs caught | 8 / 8 |
+| cocotb through the chip's pins | 5 / 5 on RTL and on the gate-level netlist |
+| Layout | 0 DRC violations, LVS match, Tiny Tapeout precheck pass |
 
-## What next?
+Details, including how the layout was made to route: [docs/verification.md](docs/verification.md).
 
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+## Run it yourself
+
+Python 3, `pytest`, Icarus Verilog and cocotb are all you need.
+
+```
+cd sw && python3 -m pytest -q                    # golden model and examples: 96 passed
+python3 -m loom.asm examples/i2c.s -l            # assemble with a listing
+
+cd verif && ./run_lcu_seeds.sh 1 30 50000        # line-coding unit vs model
+./run_core_all.sh 150 5000                       # whole core vs model, ~2.5 minutes
+
+cd test && make                                  # cocotb through the chip's pins
+```
+
+## Documents
+
+- [docs/architecture.md](docs/architecture.md): why LOOM is built this way, and how it compares
+  with the RP2040 PIO and the TI PRU
+- [docs/isa.md](docs/isa.md): the full instruction set (v1.1)
+- [docs/verification.md](docs/verification.md): verification and hardening
+- [docs/info.md](docs/info.md): pinout and host commands (the Tiny Tapeout datasheet page)
+- [synth/area_report.md](synth/area_report.md): area, timing and the hardening history
+- [sw/README.md](sw/README.md): model, assembler and examples
+
+## Repository map
+
+```
+src/      Verilog: tt_um_loom (top), loom_host (SPI), loom_core, loom_lcu, loom_sram
+sw/       golden model, assembler, reference devices, examples, tests
+verif/    RTL-vs-model benches, coverage, regression scripts
+test/     cocotb tests through the Tiny Tapeout pins (RTL and gate level)
+docs/     architecture, ISA, verification, datasheet
+synth/    area and timing reports
+```
+
+## Pins
+
+| Pins | Use |
+|---|---|
+| `ui_in[0..2]`, `uo_out[0]` | host SPI: CS, SCK, MOSI, MISO |
+| `uio[7:0]` | protocol pins p0–p7, bidirectional (open drain capable) |
+| `ui_in[7:3]` | protocol pins p8–p12, inputs |
+| `uo_out[7:1]` | protocol pins p13–p19, outputs |
+
+Use pull-ups on `uio` pins used for I²C or as idle-high outputs (SPI CS, UART TX).
+
+## Author
+
+Saniya Kureshi, M.S. in Artificial Intelligence, Boston University.
+Built on the [Tiny Tapeout IHP template](https://github.com/TinyTapeout/ttihp-verilog-template).
+Licensed under Apache 2.0.

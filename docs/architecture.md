@@ -16,8 +16,8 @@ Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 33.3 
 2. **Exact timing that other threads cannot disturb.** Each thread's timing depends only on its
    own program.
 3. **Several protocols at once,** including bridges between them on the chip.
-4. **Faster than instruction speed where protocols need it:** USB low speed (1.5 Mbit/s) and
-   10 Mbit Ethernet (20 MHz half-bits).
+4. **Faster than instruction speed where protocols need it:** USB low speed (1.5 Mbit/s, 22 clock
+   cycles per bit at 33.3 MHz) runs in the line-coding unit, not in firmware.
 5. **A tool for reverse engineering:** capture, analyse, replay and change unknown traffic.
 
 ## 2. What LOOM does differently
@@ -34,7 +34,7 @@ Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 33.3 
 
 Why a barrel: four threads take turns in one pipeline, one instruction each per four cycles,
 always. With no stalls and no hazard logic, a thread's timing is exactly what its program says
-(15 MIPS per thread at 60 MHz), no matter what the other threads do. That turns concurrency from
+(8.3 MIPS per thread at the 33.3 MHz build clock), no matter what the other threads do. That turns concurrency from
 a timing risk into a guarantee.
 
 ## 3. Pins
@@ -103,12 +103,13 @@ This is what lets firmware describe a protocol and hardware keep up with it.
   bit centres. RXCONT re-arms the receiver by itself and buffers one word, so a thread has a
   whole frame to handle each byte. SEAMLESS keeps the bit clock running across words for USB and
   Ethernet. RESYNC re-aligns on every data edge, which keeps a USB receive locked with the
-  transmitter's clock 2% off (USB low speed is 40 cycles per bit at 60 MHz).
+  transmitter's clock 2% off (USB low speed is 22 cycles per bit at 33.3 MHz).
 - **Clock stretching:** in open-drain clocked mode the LCU waits for the clock to actually go
   high, so I2C targets can stretch it.
 
-10BASE-T at 60 MHz gives 3 cycles per Manchester half-bit: exact on transmit, tight on receive.
-Receive is a stretch goal.
+10BASE-T needs 20 MHz half-bits, which would need a clock of at least 60 MHz. The hardened chip is
+rated for 33.3 MHz at the slow corner, so Ethernet is out of reach on this tapeout; the Manchester
+line code and CRC-32 remain useful for slower protocols.
 
 ## 7. Capture and replay
 
@@ -144,15 +145,18 @@ with a synchronised handshake into the core:
 Early synthesis with the IHP SG13G2 cell library (`synth/area_report.md`) gives 0.31 mm² of
 standard cells plus 0.16 mm² of SRAM, 0.47 mm² in all, for 4 threads. That uses about 51% of the
 cell area that fits in an 8x4 tile at 60% density. 8 threads would need 90%, leaving no margin. **LOOM has 4
-threads.** The longest logic path is about 2.9 ns before wiring, against 16.7 ns at 60 MHz.
+threads.** After layout the chip meets timing at 33.3 MHz (30 ns) at every corner, with 1.6 ns of setup slack
+at the slow corner (1.08 V, 125 °C) and 12.3 ns at the typical corner. The worst paths start at the
+program SRAM, which takes 6.8 ns from clock to data at the slow corner. See `synth/area_report.md`.
 
 ## 10. Verification plan
 
 1. **Golden model:** a cycle-exact Python model of the ISA, the line-coding unit and capture.
    Protocol programs (UART, SPI, I2C, USB LS) are written and debugged on the model first,
    against reference decoders (for example, a UART decoder reading the model's pin trace).
-2. **RTL against the model:** cocotb runs the same programs on the Verilog and compares pins,
-   registers and memories cycle by cycle (the method that found the megakernel's bugs).
+2. **RTL against the model:** the model records every input and output, cycle by cycle; the Verilog
+   replays the inputs and is compared on every output, every cycle. Results are in
+   [verification.md](verification.md).
 3. **Random programs:** constrained-random instruction streams, compared with the model.
 4. **Formal (SymbiYosys):** a thread's timing never depends on other threads; a bit period is
    always exactly `BRD` cycles; no pin is driven by two threads with the mask set.
