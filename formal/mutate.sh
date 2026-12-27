@@ -1,0 +1,44 @@
+#!/bin/bash
+# Plant bugs in the RTL and check that each one breaks a formal proof.
+# usage: ./mutate.sh          (about 6 minutes)
+cd "$(dirname "$0")"
+pass=0; total=0
+mutate() {   # proof (sby file), source file, description, text to find, replacement
+  local sby=$1 src=$2 name=$3
+  total=$((total + 1))
+  rm -rf mut && mkdir mut
+  python3 - "../src/$src" "mut/$src" "$4" "$5" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+assert sys.argv[3] in s, "pattern not found: " + sys.argv[3]
+open(sys.argv[2], "w").write(s.replace(sys.argv[3], sys.argv[4], 1))
+PY
+  sed -e "s#../src/$src#mut/$src#" -e 's/^prove: depth .*/prove: depth 16/' $sby > mut/m.sby
+  res=$(sby -f mut/m.sby prove 2>&1 | grep -oE "DONE \((PASS|FAIL|ERROR|UNKNOWN)" | tail -1)
+  case "$res" in
+    "DONE (FAIL")    echo "caught (counterexample): $name"; pass=$((pass + 1)) ;;
+    "DONE (UNKNOWN") echo "caught (proof fails):    $name"; pass=$((pass + 1)) ;;
+    "DONE (PASS")    echo "NOT CAUGHT:              $name" ;;
+    *)               echo "ERROR (did not build):   $name" ;;
+  esac
+}
+C=core_isolation.sby; L=lcu_tx_timing.sby
+mutate $C loom_core.v "another thread's halt flag gates execution" \
+  "if (run_r[t] && !halt_r[t]) begin" "if (run_r[t] && !halt_r[t + 2'd1]) begin"
+mutate $C loom_core.v "a thread's pc written in the next thread's slot" \
+  "pc[t] <= npc;" "pc[t + 2'd1] <= npc;"
+mutate $C loom_core.v "write-back tagged with the wrong thread" \
+  "wb_idx <= {t, fa};" "wb_idx <= {t + 2'd1, fa};"
+mutate $C loom_core.v "another thread's timer counts down too" \
+  "timer[t] <= n_timer;" "timer[t] <= n_timer; timer[t + 2'd2] <= timer[t + 2'd2] - 16'd1;"
+mutate $L loom_lcu.v "bit one cycle too long" \
+  "if (n_off >= n_brd) begin" "if (n_off > n_brd) begin"
+mutate $L loom_lcu.v "MSB/LSB order swapped" \
+  "bidx = msb ? (n_n - 5'd1 - n_txi) : n_txi;" "bidx = msb ? n_txi : (n_n - 5'd1 - n_txi);"
+mutate $L loom_lcu.v "last bit dropped" \
+  "end else if (n_txi >= n_n && !due(stuffm, K, n_tx_run)) begin" \
+  "end else if (n_txi + 5'd1 >= n_n && !due(stuffm, K, n_tx_run)) begin"
+mutate $L loom_lcu.v "BRD clamp wrong (minimum 3)" \
+  "3'd1: n_brd = (d_cfg_d < 16'd4) ? 16'd4 : d_cfg_d;" "3'd1: n_brd = (d_cfg_d < 16'd3) ? 16'd3 : d_cfg_d;"
+rm -rf mut
+echo "$pass of $total planted bugs caught"

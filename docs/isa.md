@@ -67,7 +67,8 @@ pin levels of cycle `c − 2`.
    Threads act only every 4 cycles, so this costs nothing but one cycle of latency.
 6. Nothing another thread does can change when a thread's instructions run. The only shared
    resources (queues, events, memory, pins) are touched by one thread per cycle, by
-   construction. `tests/test_system.py::test_timing_independent_of_other_threads` checks this.
+   construction. `tests/test_system.py::test_timing_independent_of_other_threads` checks this,
+   and `formal/core_isolation.sby` proves it for the RTL.
 
 ## 4. Encoding
 

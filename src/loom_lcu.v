@@ -451,6 +451,9 @@ module loom_lcu #(
     `undef CRC_BIT
     `undef NEXT_BIT
     `undef FINISH
+`ifdef FORMAL_LCU_TX
+`include "lcu_tx_timing.svh"
+`endif
 endmodule
 `default_nettype wire
 

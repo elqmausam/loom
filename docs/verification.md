@@ -11,6 +11,7 @@ each check would have caught. Every number here can be reproduced with the comma
 | Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
 | Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 181 runs (≈2.2 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
+| Formal proofs | Thread isolation (core) and exact transmit bit timing (LCU), SymbiYosys k-induction, unbounded | both proven; 8 / 8 planted bugs break a proof |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
 | Chip top level | cocotb drives the real Tiny Tapeout pins through the SPI host port | 6 / 6 pass on RTL |
 | Gate level | The same cocotb tests on the hardened netlist (Tiny Tapeout `gl_test`) | pass |
@@ -149,7 +150,36 @@ Two of the core bugs were not caught at first. Adding a bias towards small timer
 random generator caught the `BTZ` bug, and the long `capidle` scenario caught the overflow bug.
 Both changes stayed in the regression.
 
-## 3. The chip on its real pins (cocotb)
+## 3. Formal proofs
+
+Simulation shows the claims hold for the cases we ran. For the two claims LOOM rests on, the
+proofs in [`formal/`](../formal) show they hold in every reachable state (SymbiYosys,
+k-induction, unbounded):
+
+- **Thread isolation** (`core_isolation.sby`). In cycle c only thread c mod 4 can execute,
+  and it executes exactly when its own run flag, halt flag and delay counter allow. A
+  thread's pc, link, timer, delay, run/halt state and registers change only in its own slot
+  or by a host command naming it; register write-back always carries the executing thread's
+  number. The line-coding units and SRAMs are replaced by unconstrained values, so this holds
+  whatever they do. It is the formal form of ISA rule 6: other threads can never take a
+  thread's slot or touch its state; they can only affect it through shared resources it
+  chooses to use.
+- **Exact bit timing** (`lcu_tx_timing.sby`). A TX issued in cycle e drives bit k of the
+  word for exactly cycles e+2+k·BRD to e+2+(k+1)·BRD−1, then releases the pin, for every BRD
+  from 4 to 65,535, every length from 1 to 16, every data word, MSB or LSB first, inverted
+  or not, open drain or not.
+
+Each proof also has a `cover` run showing it is not vacuous. `formal/mutate.sh` plants 8 bugs
+(4 in the core, 4 in the LCU), and each one makes a proof fail with a counterexample.
+
+```
+cd formal && sby -f core_isolation.sby && sby -f lcu_tx_timing.sby && ./mutate.sh
+```
+
+The timing proof covers unclocked NRZ transmit without stuffing; the other modes are
+checked against the model in simulation.
+
+## 4. The chip on its real pins (cocotb)
 
 `test/test.py` treats the whole Tiny Tapeout design as a black box. A Python SPI host, written
 to the same command set the demo board's RP2350 will use, loads assembled programs through the
@@ -172,7 +202,7 @@ cd test && make            # RTL: TESTS=6 PASS=6
 The Tiny Tapeout `gl_test` job runs the same tests on the gate-level netlist after hardening,
 with the real standard cells, and passes.
 
-## 4. Physical verification and timing
+## 5. Physical verification and timing
 
 The design is hardened with Tiny Tapeout's flow (LibreLane, IHP SG13CMOS5L, 8×4 tiles, two
 512 × 32 IHP SRAM macros) in GitHub Actions.
@@ -219,12 +249,10 @@ Two layout fixes also stayed in: a placement blockage between the two SRAMs, so 
 trapped in the gap, and a Metal4 routing blockage over both macros. The full history is in
 `synth/area_report.md`.
 
-## 5. What is not verified yet
+## 6. What is not verified yet
 
-- **Formal properties.** The plan in `docs/architecture.md` lists properties for SymbiYosys (a
-  thread's timing never depends on other threads; a bit period is always exactly the programmed
-  number of cycles). The cycle-exact comparison covers these behaviours in simulation, not as
-  proofs.
+- **Formal proofs beyond the two above.** Receive, clocked modes, line codes other than NRZ,
+  bit stuffing, capture/replay and the SPI host port are verified in simulation only.
 - **The SPI host port against the model.** `loom_host.v` is checked by the cocotb tests, not by
   cycle-exact comparison, because the model has no SPI port.
 - **The demo-board script's pin layer.** `host/loom_board.py`'s command encodings are tested

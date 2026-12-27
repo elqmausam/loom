@@ -600,5 +600,8 @@ module loom_core (
         end
     end
     `undef PL_APPLY
+`ifdef FORMAL
+`include "core_isolation.svh"
+`endif
 endmodule
 `default_nettype wire

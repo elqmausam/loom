@@ -77,7 +77,8 @@ output in every cycle, and the chip is tested again on its real pins, before and
 | Model tests against pin-level reference devices | 108 / 108 |
 | Line-coding unit vs model, constrained random | 1.5 M cycles, 0 mismatches |
 | Whole core vs model (examples + 150 random programs) | 181 runs (≈2.2 M cycles), 0 errors, all 62 instructions covered |
-| Planted bugs caught | 8 / 8 |
+| Formal proofs (SymbiYosys, unbounded) | thread isolation and exact bit timing: both proven |
+| Planted bugs caught | 8 / 8 in simulation, 8 / 8 by the proofs |
 | cocotb through the chip's pins | 6 / 6 on RTL and on the gate-level netlist |
 | Layout | 0 DRC violations, LVS match, Tiny Tapeout precheck pass |
 
@@ -95,6 +96,9 @@ cd verif && ./run_lcu_seeds.sh 1 30 50000        # line-coding unit vs model
 ./run_core_all.sh 150 5000                       # whole core vs model, ~2.5 minutes
 
 cd test && make                                  # cocotb through the chip's pins
+
+cd formal && sby -f core_isolation.sby           # proofs (Yosys, SymbiYosys, z3)
+sby -f lcu_tx_timing.sby && ./mutate.sh
 ```
 
 ## On the demo board
@@ -120,6 +124,7 @@ src/      Verilog: tt_um_loom (top), loom_host (SPI), loom_core, loom_lcu, loom_
 sw/       golden model, assembler, reference devices, examples, tests
 host/     MicroPython driver for the demo board
 verif/    RTL-vs-model benches, coverage, regression scripts
+formal/   SymbiYosys proofs: thread isolation, exact bit timing
 test/     cocotb tests through the Tiny Tapeout pins (RTL and gate level)
 docs/     architecture, ISA, verification, datasheet
 synth/    area and timing reports

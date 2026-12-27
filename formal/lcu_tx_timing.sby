@@ -1,0 +1,23 @@
+# Exact transmit bit timing in the line-coding unit.
+#   prove: k-induction, for every BRD, length, word and option (see lcu_tx_timing.svh)
+#   cover: a complete transfer is reachable, so the proof is not vacuous
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 16
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -DFORMAL_LCU_TX loom_lcu.v
+prep -top loom_lcu
+
+[files]
+../src/loom_lcu.v
+lcu_tx_timing.svh

@@ -22,3 +22,6 @@ verif/lcu_vectors.txt
 test/sim_build/
 test/results.xml
 test/*.fst
+formal/*_prove/
+formal/*_cover/
+formal/mut/
