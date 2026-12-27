@@ -38,9 +38,27 @@ cycle-exact model against reference devices, and on the RTL cycle by cycle again
 | [`usb_phy.s`](sw/examples/usb_phy.s) | USB low-speed line coding: NRZI + bit stuffing, receiver that stays locked across bytes | 16 words |
 | [`crc.s`](sw/examples/crc.s) | Any CRC up to 32 bits, polynomial and width chosen by the host | 25 words |
 | [`bridge.s`](sw/examples/bridge.s) | **Four protocols at once:** UART in → SPI out and I²C out, plus an exact heartbeat | 59 words |
+| [`ws2812.s`](sw/examples/ws2812.s) | WS2812 / NeoPixel LED strip, colours read from data memory | 39 words |
+| [`onewire.s`](sw/examples/onewire.s) | 1-Wire controller: reset and presence, read a sensor's ROM code, write commands | 53 words |
 
 CAN-style bit stuffing and Manchester coding are also covered by the model tests
 (`sw/tests/test_linecode.py`).
+
+### Protocols it was not designed for
+
+WS2812 and 1-Wire were written **after the RTL was frozen and hardened**, using only the
+existing instruction set. Neither needed a change to the chip:
+
+- **WS2812** encodes data in pulse *width* (0.4 µs high for a 0, 0.8 µs for a 1). The program
+  sends each bit as three equal thirds on the line-coding unit, `100` or `110`, so the pulse
+  widths come out exact to the clock cycle with no special hardware.
+- **1-Wire** is a timed open-drain protocol: 480 µs resets, 6 µs and 60 µs write pulses, a
+  sample 14 µs into each read slot. The program makes every pulse with the thread's timer and
+  never touches the line-coding unit.
+
+Both are checked by reference devices that know only the datasheet timing in nanoseconds
+(`sw/tests/test_ws2812.py`, `sw/tests/test_onewire.py`), with negative tests showing that the
+checkers do reject out-of-spec timing, and on the RTL cycle by cycle against the model.
 
 ## How it is verified
 
@@ -49,11 +67,11 @@ output in every cycle, and the chip is tested again on its real pins, before and
 
 | Check | Result |
 |---|---|
-| Model tests against pin-level reference devices | 96 / 96 |
+| Model tests against pin-level reference devices | 106 / 106 |
 | Line-coding unit vs model, constrained random | 1.5 M cycles, 0 mismatches |
-| Whole core vs model (examples + 150 random programs) | 172 runs, 0 errors, all 62 instructions covered |
+| Whole core vs model (examples + 150 random programs) | 178 runs (≈2.1 M cycles), 0 errors, all 62 instructions covered |
 | Planted bugs caught | 8 / 8 |
-| cocotb through the chip's pins | 5 / 5 on RTL and on the gate-level netlist |
+| cocotb through the chip's pins | 6 / 6 on RTL and on the gate-level netlist |
 | Layout | 0 DRC violations, LVS match, Tiny Tapeout precheck pass |
 
 Details, including how the layout was made to route: [docs/verification.md](docs/verification.md).
@@ -63,7 +81,7 @@ Details, including how the layout was made to route: [docs/verification.md](docs
 Python 3, `pytest`, Icarus Verilog and cocotb are all you need.
 
 ```
-cd sw && python3 -m pytest -q                    # golden model and examples: 96 passed
+cd sw && python3 -m pytest -q                    # golden model and examples: 106 passed
 python3 -m loom.asm examples/i2c.s -l            # assemble with a listing
 
 cd verif && ./run_lcu_seeds.sh 1 30 50000        # line-coding unit vs model
@@ -71,6 +89,12 @@ cd verif && ./run_lcu_seeds.sh 1 30 50000        # line-coding unit vs model
 
 cd test && make                                  # cocotb through the chip's pins
 ```
+
+## On the demo board
+
+[`host/loom_board.py`](host/loom_board.py) runs on the demo board's RP2350 (MicroPython):
+it loads an assembled program over LOOM's SPI port, starts threads and exchanges data, with
+ready-made demos for UART, WS2812 and 1-Wire. See [host/README.md](host/README.md).
 
 ## Documents
 
@@ -87,6 +111,7 @@ cd test && make                                  # cocotb through the chip's pin
 ```
 src/      Verilog: tt_um_loom (top), loom_host (SPI), loom_core, loom_lcu, loom_sram
 sw/       golden model, assembler, reference devices, examples, tests
+host/     MicroPython driver for the demo board
 verif/    RTL-vs-model benches, coverage, regression scripts
 test/     cocotb tests through the Tiny Tapeout pins (RTL and gate level)
 docs/     architecture, ISA, verification, datasheet

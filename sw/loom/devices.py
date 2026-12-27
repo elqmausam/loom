@@ -282,3 +282,143 @@ class I2CTarget(Device):
         d[self.sda] = 0 if self.sda_out == 0 else None
         d[self.scl] = 0 if self.scl_hold else None
         return d
+
+
+# ----------------------------------------------------------------------------- WS2812
+class WS2812Chain(Device):
+    """A strip of WS2812B LEDs on one pin, checked against the datasheet in nanoseconds.
+    ns = nanoseconds per clock cycle (30 at 33.3 MHz).
+    T0H 0.40 us, T1H 0.80 us, T0L 0.85 us, T1L 0.45 us, each +-150 ns; a low of 50 us or more
+    latches. frames: one list of (r, g, b) per latch; errors: timing violations."""
+
+    def __init__(self, pin, n_leds, ns=30):
+        self.pin, self.n, self.ns = pin, n_leds, ns
+        self.prev = 0
+        self.rise = self.fall = None
+        self.bits, self.frames, self.errors = [], [], []
+        self.highs = []
+
+    def t(self, cycles):
+        return cycles * self.ns / 1000.0          # microseconds
+
+    def observe(self, c, lv):
+        v = b(lv, self.pin)
+        if v and not self.prev:                   # rising edge: end of the previous low
+            if self.fall is not None and self.bits:
+                low = self.t(c - self.fall)
+                want = (0.70, 1.00) if self.bits[-1] == 0 else (0.30, 0.60)
+                if not want[0] <= low <= want[1]:
+                    self.errors.append(("low", c, low, self.bits[-1]))
+            self.rise = c
+        elif self.prev and not v and self.rise is not None:   # falling edge: a bit
+            high = self.t(c - self.rise)
+            self.highs.append(c - self.rise)
+            if 0.25 <= high <= 0.55:
+                self.bits.append(0)
+            elif 0.65 <= high <= 0.95:
+                self.bits.append(1)
+            else:
+                self.errors.append(("high", c, high))
+            self.fall = c
+        elif not v and self.fall is not None and self.bits and self.t(c - self.fall) >= 50:
+            self.latch()
+        self.prev = v
+
+    def latch(self):
+        by = [int("".join(map(str, self.bits[i:i + 8])), 2) for i in range(0, len(self.bits) - 7, 8)]
+        if len(self.bits) % 8:
+            self.errors.append(("partial byte", len(self.bits)))
+        leds = [(by[i + 1], by[i], by[i + 2]) for i in range(0, min(len(by), 3 * self.n) - 2, 3)]
+        self.frames.append(leds)
+        self.bits, self.fall = [], None
+
+
+# ----------------------------------------------------------------------------- 1-Wire
+def crc8_dallas(data):
+    crc = 0
+    for byte in data:
+        for _ in range(8):
+            mix = (crc ^ byte) & 1
+            crc >>= 1
+            if mix:
+                crc ^= 0x8C
+            byte >>= 1
+    return crc
+
+
+class OneWireDevice(Device):
+    """A 1-Wire target (standard speed) with a 64-bit ROM, checked against the timing in the
+    Maxim/Analog 1-Wire datasheets. It answers a reset with a presence pulse, logs every byte
+    written (LSB first) and answers READ ROM (0x33) with its ROM code.
+    ns = nanoseconds per clock cycle (30 at 33.3 MHz)."""
+
+    def __init__(self, pin, rom, ns=30, hold_us=30):
+        self.pin, self.rom, self.ns = pin, list(rom), ns
+        self.hold_us = hold_us                    # how long a 0 is held in a read slot (>= 15)
+        self.prev = 1
+        self.fall = None
+        self.last_fall = None
+        self.low_until = -1                       # we hold the line low up to this cycle
+        self.low_from = 0
+        self.mode = "idle"
+        self.log, self.errors = [], []
+        self.c = 0
+
+    def us(self, x):
+        return int(round(x * 1000.0 / self.ns))
+
+    def ours(self, c):
+        return self.low_from <= c < self.low_until
+
+    def hold_low(self, start, end):
+        self.low_from, self.low_until = start, end
+
+    def observe(self, c, lv):
+        self.c = c
+        v = b(lv, self.pin)
+        if self.prev and not v and not self.ours(c):          # the controller pulls low
+            if self.last_fall is not None and self.mode != "idle":
+                slot = c - self.last_fall
+                if slot < self.us(60):
+                    self.errors.append(("slot shorter than 60 us", c, slot * self.ns / 1000))
+            self.fall = self.last_fall = c
+            if self.mode == "send":
+                bit = (self.tx >> self.n) & 1
+                if bit == 0:
+                    self.hold_low(c + 1, c + self.us(self.hold_us))   # a 0: keep the line low
+        elif not self.prev and v and self.fall is not None:   # line released
+            low = (c - self.fall) * self.ns / 1000.0
+            fall, self.fall = self.fall, None
+            if low >= 480:
+                self.log.append(("reset",))
+                self.hold_low(c + self.us(30), c + self.us(150))   # presence pulse
+                self.mode, self.n, self.rx = "recv", 0, 0
+                self.last_fall = None
+            elif low >= 120:
+                self.errors.append(("low too long", c, low))
+            elif self.mode == "recv":
+                if 1 <= low <= 15:
+                    bit = 1
+                elif 60 <= low <= 120:
+                    bit = 0
+                else:
+                    self.errors.append(("write slot low time", c, low))
+                    bit = 1 if low < 15 else 0
+                self.rx |= bit << self.n
+                self.n += 1
+                if self.n == 8:
+                    self.log.append(("W", self.rx))
+                    if self.rx == 0x33:                       # READ ROM
+                        self.mode, self.n = "send", 0
+                        self.tx = sum(x << (8 * i) for i, x in enumerate(self.rom))
+                    self.n, self.rx = 0, 0
+            elif self.mode == "send":
+                if not self.ours(c - 1) and not 1 <= low <= 15:
+                    self.errors.append(("read slot low time", c, low))
+                self.n += 1
+                if self.n == 64:
+                    self.mode = "idle"
+        self.prev = v
+
+    def drive(self):
+        return {self.pin: 0 if self.ours(self.c + 1) else None}

@@ -2,7 +2,7 @@
 
     python3 gen_core_vectors.py SCENARIO SEED CYCLES OUTDIR
 
-SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc,
+SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc, ws2812, onewire,
 capture) or 'random' (random programs, random pin activity, random host traffic).
 
 Files written to OUTDIR:
@@ -117,8 +117,11 @@ def random_program(rnd):
     return "\n".join(lines) + "\n" + "".join(f".entry {t} t{t}\n" for t in range(4))
 
 
+DMEM_INIT = {}                     # address -> word, loaded into data memory before cycle 0
+
+
 def scenario(name, rnd):
-    """Returns (program, devices, host feeds {t: [words]}, extra pin noise or None)."""
+    """Returns (program, devices, host feeds {t: [words]}); may fill DMEM_INIT."""
     if name == "random":
         prog = assemble(text=random_program(rnd))
         devs = [Noise(rnd, range(0, 13), rate=rnd.choice([5, 20, 60]))]
@@ -155,6 +158,18 @@ def scenario(name, rnd):
     if name == "crc":
         prog = assemble(os.path.join(EX, "crc.s"))
         return prog, [], {0: [0x1021, 0, 16, 0, 0xFFFF, 1 | (1 << 11), 9] + list(b"123456789")}
+    if name == "ws2812":
+        prog = assemble(os.path.join(EX, "ws2812.s"))
+        n = rnd.randrange(2, 6)
+        for i in range(n):
+            DMEM_INIT[16 + i] = rnd.randrange(1 << 24)
+        return prog, [dv.WS2812Chain(18, n)], {0: [14, 16, n, 16, 1]}
+    if name == "onewire":
+        prog = assemble(os.path.join(EX, "onewire.s"))
+        rom = [rnd.randrange(256) for _ in range(7)]
+        rom.append(dv.crc8_dallas(rom))
+        dev = dv.OneWireDevice(4, rom, hold_us=rnd.choice([15, 30]))
+        return prog, [dev], {0: [0x100, 0x233] + [0x300] * 8 + [0x100, 0x2CC, 0x244]}
     if name == "capture":
         src = open(os.path.join(HERE, "..", "sw", "tests", "test_system.py")).read()
         text = src.split('CAPTURE = """')[1].split('"""')[0]
@@ -194,6 +209,10 @@ def main(name, seed, cycles, outdir):
     with open(os.path.join(outdir, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in words))
     m = Loom(words, prog.entries, devices=devs)
+    for a, v in DMEM_INIT.items():
+        m.dmem[a] = v
+    with open(os.path.join(outdir, "dmem.hex"), "w") as f:
+        f.write("".join(f"{m.dmem[a]:08x}\n" for a in range(isa.DMEM)))
     mask = sum(1 << t for t in prog.entries) or 1
     capture_stop_at = cycles // 2 if name == "capture" else None
     with open(os.path.join(outdir, "setup.txt"), "w") as f:

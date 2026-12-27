@@ -7,12 +7,12 @@ each check would have caught. Every number here can be reproduced with the comma
 
 | Level | Check | Result |
 |---|---|---|
-| Specification | Cycle-exact Python golden model, 96 tests against reference devices that only watch pins | 96 / 96 pass |
+| Specification | Cycle-exact Python golden model, 106 tests against reference devices that only watch pins | 106 / 106 pass |
 | Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
-| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 172 runs (≈1.1 M cycles), 0 errors |
+| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 178 runs (≈2.1 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
-| Chip top level | cocotb drives the real Tiny Tapeout pins through the SPI host port | 5 / 5 pass on RTL |
+| Chip top level | cocotb drives the real Tiny Tapeout pins through the SPI host port | 6 / 6 pass on RTL |
 | Gate level | The same cocotb tests on the hardened netlist (Tiny Tapeout `gl_test`) | pass |
 | Lint | Verilator `-Wall` | clean |
 | Layout | Detailed routing DRC, LVS, Tiny Tapeout precheck | 0 violations; LVS match (27,500 devices, 27,336 nets); precheck pass |
@@ -30,7 +30,7 @@ The reference devices in `sw/loom/devices.py` (UART monitor and driver, SPI targ
 with clock stretching, a logic recorder) see nothing but pin levels, cycle by cycle, like a real
 peripheral or a logic analyser. A wrong line-coding unit cannot pass by agreeing with itself.
 
-What the 96 tests cover:
+What the 106 tests cover:
 
 - **Instruction set** (`test_isa.py`): every instruction's result, flags and timing, including
   the barrel rule that a thread runs exactly once every 4 cycles.
@@ -42,12 +42,20 @@ What the 96 tests cover:
   reference devices: UART at every byte value, exact bit timing, tolerance to baud error and
   framing errors; SPI in all four modes; I²C writes and reads with and without clock stretching,
   address NACK, and SDA changing only while SCL is low.
+- **Protocols added after the RTL was frozen** (`test_ws2812.py`, `test_onewire.py`): a WS2812B
+  strip decoder and a 1-Wire target, both written from the datasheet timing in nanoseconds
+  (30 ns per cycle). They check every pulse width, low time and slot length; the 1-Wire target
+  is tried with 0 bits held for 15, 30 and 60 µs (15 µs is the datasheet minimum) and must
+  return a ROM code whose Dallas CRC-8 checks (`crc8_dallas` reproduces Maxim application
+  note 27's example, 0xA2). Two negative tests show the checkers are not just accepting
+  whatever LOOM sends: 0.24 µs WS2812 pulses are flagged, and a 1-Wire target that holds its
+  0 bits for only 10 µs is read wrongly.
 - **System** (`test_system.py`): four protocols at once (the `bridge.s` example); a thread's
   timing does not change when the other three threads are busy; capture, edit and replay of a
   recorded signal; the exact replay timing rule.
 
 ```
-cd sw && python3 -m pytest -q        # 96 passed
+cd sw && python3 -m pytest -q        # 106 passed
 ```
 
 Writing the model first also found design problems early, while they were cheap to fix:
@@ -92,12 +100,16 @@ Scenarios:
 - the six example programs with their reference devices (`uart`, `spi`, `i2c`, `usb`, `crc`,
   `capture`), 3 seeds each, 8,000 cycles;
 - `bridge`: four protocols at once, 3 seeds, 30,000 cycles;
+- `ws2812`: 2–5 LEDs with random colours preloaded in data memory, two frames, 3 seeds,
+  40,000 cycles;
+- `onewire`: reset, READ ROM and eight read slots, then SKIP ROM and CONVERT T, 3 seeds,
+  300,000 cycles;
 - `capidle`: a 140,000-cycle capture that must write overflow entries;
 - `random`: constrained-random programs on all four threads with random pin activity and random
   host traffic, 150 seeds, 5,000 cycles each.
 
 ```
-cd verif && ./run_core_all.sh 150 5000        # 172 runs, 0 failing, about 2.5 minutes
+cd verif && ./run_core_all.sh 150 5000        # 178 runs, 0 failing, about 3 minutes
 ```
 
 ### Coverage
@@ -145,9 +157,10 @@ straight off the output pins. The SRAMs use IHP's behavioural models.
 | `test_data_memory` | data SRAM written and read back over SPI; a thread reads what the host wrote |
 | `test_uart_example` | the unchanged `uart.s` example sends host bytes as UART 8N1, decoded from the pin |
 | `test_pins_and_events` | host control of pins and event flags |
+| `test_board_script_commands` | the demo-board script's own command functions (`host/loom_board.py`) load `ws2812.s`, write LED colours into data memory, and a WS2812B checker decodes the strip from `uo_out[6]` |
 
 ```
-cd test && make            # RTL: TESTS=5 PASS=5
+cd test && make            # RTL: TESTS=6 PASS=6
 ```
 
 The Tiny Tapeout `gl_test` job runs the same tests on the gate-level netlist after hardening,
@@ -208,4 +221,6 @@ trapped in the gap, and a Metal4 routing blockage over both macros. The full his
   proofs.
 - **The SPI host port against the model.** `loom_host.v` is checked by the cocotb tests, not by
   cycle-exact comparison, because the model has no SPI port.
+- **The demo-board script's pin layer.** `host/loom_board.py`'s command encodings are tested
+  against the RTL, but its bit-banging and `ttboard` calls need a real board.
 - **Silicon and FPGA.** No hardware run yet.

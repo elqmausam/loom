@@ -1,7 +1,7 @@
 // LOOM host port: SPI target, mode 0 (sample on SCK rising, change on falling), MSB first.
 //
 // The SPI lines are oversampled by the core clock (2-flop synchronisers), so everything runs
-// in one clock domain.  SCK must stay below clk/10 (6 MHz at 60 MHz), and the first SCK edge
+// in one clock domain.  SCK must stay below clk/10 (3.3 MHz at 33.3 MHz), and the first SCK edge
 // must come at least 10 clk cycles after CS falls.
 //
 // Every transaction starts with a command byte; while it is shifted in, the target returns

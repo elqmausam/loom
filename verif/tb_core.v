@@ -49,7 +49,8 @@ module tb_core;
         r = $fscanf(fd, "%h %h %h %h %h %h %h", entry[0], entry[1], entry[2], entry[3], prelude, mask, ncyc);
         $fclose(fd);
         for (i = 0; i < 4; i = i + 1) ngot[i] = 0;
-        #1 rst_n = 0; #4 rst_n = 1;
+        #1 $readmemh({dir, "/dmem.hex"}, dut.dmem.mem);
+        rst_n = 0; #4 rst_n = 1;
         fd = $fopen({dir, "/cyc.txt"}, "r");
         c = 0; errs = 0;
         while (!$feof(fd)) begin

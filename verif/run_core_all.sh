@@ -8,6 +8,8 @@ run() { out=$(./run_core.sh "$@"); total=$((total+1)); echo "$out" | grep -q " 0
 for s in 1 2 3; do
   for sc in uart spi i2c usb crc capture; do run $sc $s 8000; done
   run bridge $s 30000
+  run ws2812 $s 40000
+  run onewire $s 300000
 done
 run capidle 1 140000
 for s in $(seq 1 $N); do run random $s $C; done

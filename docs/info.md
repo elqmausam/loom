@@ -35,9 +35,14 @@ to clk/10) from the demo board's RP2350:
 
 For example, `sw/examples/uart.s` sends the bytes it is given as UART 8N1 on `uio[2]` and
 receives on `ui[3]`; `sw/examples/i2c.s` is an I2C controller on `uio[0]` (SCL) and `uio[1]`
-(SDA). `test/test.py` shows the whole host sequence.
+(SDA); `sw/examples/ws2812.s` drives a NeoPixel strip on `uo_out[6]`; `sw/examples/onewire.s`
+is a 1-Wire controller on `uio[4]`. `test/test.py` shows the whole host sequence, and
+`host/loom_board.py` does the same from the demo board's RP2350 in MicroPython.
 
 ## External hardware
 
 Pull-up resistors on the `uio` pins used for I2C (open drain), and on any `uio` pin used as an
 idle-high output (SPI CS, UART TX), so it stays high while the chip resets.
+
+Optional: a WS2812 / NeoPixel strip on `uo_out[6]`, a 1-Wire device (e.g. DS18B20) on `uio[4]`
+with a 4.7 kΩ pull-up.

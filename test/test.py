@@ -243,3 +243,45 @@ w:  evwait 6
     await h.xfer([0x50, 1 << 6, 0])
     await ClockCycles(dut.clk, 40)
     assert await h.pop(1, 1) == [77]
+
+
+@cocotb.test()
+async def test_board_script_commands(dut):
+    """host/loom_board.py's command encodings (the demo-board script) drive the chip: load
+    examples/ws2812.s, write LED colours into data memory, and decode the strip on uo_out[6]
+    with a WS2812B timing checker (20 ns clock here, so 21 cycles per third of a bit)."""
+    sys.path.insert(0, os.path.join(HERE, "..", "host"))
+    import loom_board as lb
+    from loom.devices import WS2812Chain
+    h = await start(dut)
+    prog = assemble(os.path.join(HERE, "..", "sw", "examples", "ws2812.s"))
+    await h.xfer(lb.cmd_run(0))
+    await h.xfer(lb.cmd_write_prog(0, prog.words))
+    for t, pc in prog.entries.items():
+        await h.xfer(lb.cmd_set_pc(t, pc))
+    colours = [(255, 0, 0), (0x12, 0x34, 0x56), (0, 0, 255)]
+    await h.xfer(lb.cmd_write_dmem(16, [(r << 16) | (g << 8) | b for r, g, b in colours]))
+    assert lb.parse_read_mem(await h.xfer(lb.cmd_read_mem(True, 16, 3)), 3)[1] == 0x123456
+    await h.xfer(lb.cmd_run(1))
+    strip = WS2812Chain(0, len(colours), ns=20)
+
+    async def watch():
+        c = 0
+        while True:
+            await RisingEdge(dut.clk)
+            strip.observe(c, (int(dut.uo_out.value) >> 6) & 1)
+            c += 1
+    cocotb.start_soon(watch())
+    for w in [21, 16, len(colours)]:               # push only while there is room
+        while lb.parse_status(await h.xfer(lb.cmd_status()))["hin"][0] >= lb.HDEPTH:
+            pass
+        await h.xfer(lb.cmd_push(0, [w]))
+    for _ in range(100):
+        s = lb.parse_status(await h.xfer(lb.cmd_status()))
+        if s["hout"][0]:
+            break
+        await ClockCycles(dut.clk, 500)
+    assert lb.parse_pop(await h.xfer(lb.cmd_pop(0, 1)), 1) == [0x8000]
+    await ClockCycles(dut.clk, 3000)
+    assert strip.errors == []
+    assert strip.frames == [colours]
