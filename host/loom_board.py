@@ -253,6 +253,20 @@ def demo_ws2812(loom, colours, third=10):
     return loom.pop(0, 1) == [0x8000]
 
 
+def demo_replay(loom, copies=3, gap_slots=1000):
+    """examples/replay.s: record whatever arrives on ui_in[3] until you press Enter, then play
+    it back on uio[2]. Returns the number of entries recorded."""
+    loom.load("replay.json")
+    loom.run(0b1)
+    loom.push(0, [0x100])
+    input("recording ui_in[3]; press Enter to stop ")
+    loom.push(0, [0x200])
+    n = loom.pop(0, 1)[0]
+    loom.push(0, [0x300, copies, gap_slots])
+    loom.pop(0, 1, timeout_ms=10000)
+    return n
+
+
 def demo_onewire(loom):
     """examples/onewire.s on uio[4] (4.7 kOhm pull-up): read a device's 64-bit ROM code.
     The example's timing is for a 33.3 MHz clock."""

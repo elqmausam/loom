@@ -7,9 +7,9 @@ each check would have caught. Every number here can be reproduced with the comma
 
 | Level | Check | Result |
 |---|---|---|
-| Specification | Cycle-exact Python golden model, 106 tests against reference devices that only watch pins | 106 / 106 pass |
+| Specification | Cycle-exact Python golden model, 108 tests against reference devices that only watch pins | 108 / 108 pass |
 | Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
-| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 178 runs (≈2.1 M cycles), 0 errors |
+| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 181 runs (≈2.2 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
 | Chip top level | cocotb drives the real Tiny Tapeout pins through the SPI host port | 6 / 6 pass on RTL |
@@ -30,7 +30,7 @@ The reference devices in `sw/loom/devices.py` (UART monitor and driver, SPI targ
 with clock stretching, a logic recorder) see nothing but pin levels, cycle by cycle, like a real
 peripheral or a logic analyser. A wrong line-coding unit cannot pass by agreeing with itself.
 
-What the 106 tests cover:
+What the 108 tests cover:
 
 - **Instruction set** (`test_isa.py`): every instruction's result, flags and timing, including
   the barrel rule that a thread runs exactly once every 4 cycles.
@@ -50,12 +50,16 @@ What the 106 tests cover:
   note 27's example, 0xA2). Two negative tests show the checkers are not just accepting
   whatever LOOM sends: 0.24 µs WS2812 pulses are flagged, and a 1-Wire target that holds its
   0 bits for only 10 µs is read wrongly.
+- **Record and replay** (`test_replay.py`): `replay.s` records a random waveform (pulses from 1
+  to 150,000 cycles, so the recording includes overflow entries) and plays it back on another
+  pin with every interval between edges identical; a UART stream is cloned three times and
+  decoded by a UART receiver from every copy.
 - **System** (`test_system.py`): four protocols at once (the `bridge.s` example); a thread's
   timing does not change when the other three threads are busy; capture, edit and replay of a
   recorded signal; the exact replay timing rule.
 
 ```
-cd sw && python3 -m pytest -q        # 106 passed
+cd sw && python3 -m pytest -q        # 108 passed
 ```
 
 Writing the model first also found design problems early, while they were cheap to fix:
@@ -104,12 +108,14 @@ Scenarios:
   40,000 cycles;
 - `onewire`: reset, READ ROM and eight read slots, then SKIP ROM and CONVERT T, 3 seeds,
   300,000 cycles;
+- `replay`: record a UART stream, stop, move it to another pin and replay it twice, 3 seeds,
+  30,000 cycles;
 - `capidle`: a 140,000-cycle capture that must write overflow entries;
 - `random`: constrained-random programs on all four threads with random pin activity and random
   host traffic, 150 seeds, 5,000 cycles each.
 
 ```
-cd verif && ./run_core_all.sh 150 5000        # 178 runs, 0 failing, about 3 minutes
+cd verif && ./run_core_all.sh 150 5000        # 181 runs, 0 failing, about 3 minutes
 ```
 
 ### Coverage

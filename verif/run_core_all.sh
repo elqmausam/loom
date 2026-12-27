@@ -10,6 +10,7 @@ for s in 1 2 3; do
   run bridge $s 30000
   run ws2812 $s 40000
   run onewire $s 300000
+  run replay $s 30000
 done
 run capidle 1 140000
 for s in $(seq 1 $N); do run random $s $C; done

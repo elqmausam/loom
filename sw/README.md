@@ -8,8 +8,8 @@ loom/devices.py  reference devices: UART monitor/driver, SPI target, I2C target,
                  1-Wire target, recorder
 loom/sim.py      run a program with a scripted host
 examples/        uart.s  spi.s  i2c.s  crc.s  usb_phy.s  bridge.s (4 protocols at once)
-                 ws2812.s  onewire.s (written after the RTL was frozen: firmware only)
-tests/           106 tests
+                 ws2812.s  onewire.s  replay.s (written after the RTL was frozen: firmware only)
+tests/           108 tests
 ```
 
 Run from this folder:

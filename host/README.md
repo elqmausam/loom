@@ -3,7 +3,8 @@
 `loom_board.py` drives LOOM from the demo board's RP2350 with MicroPython and the `ttboard`
 SDK. It bit-bangs LOOM's SPI host port (ui_in[0] CS, ui_in[1] SCK, ui_in[2] MOSI,
 uo_out[0] MISO) and wraps every host command: load a program, start threads, push and pop
-words, read and write data memory, set pins and events.
+words, read and write data memory, set pins and events. Ready-made demos: `demo_uart`,
+`demo_ws2812`, `demo_onewire`, `demo_replay`.
 
 1. On your computer, assemble a program:
    `cd sw && python3 -m loom.asm examples/ws2812.s --json ws2812.json`

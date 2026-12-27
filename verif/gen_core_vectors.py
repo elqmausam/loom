@@ -2,7 +2,7 @@
 
     python3 gen_core_vectors.py SCENARIO SEED CYCLES OUTDIR
 
-SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc, ws2812, onewire,
+SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc, ws2812, onewire, replay,
 capture) or 'random' (random programs, random pin activity, random host traffic).
 
 Files written to OUTDIR:
@@ -118,6 +118,7 @@ def random_program(rnd):
 
 
 DMEM_INIT = {}                     # address -> word, loaded into data memory before cycle 0
+FEED_AT = {}                       # cycle -> (thread, [words]): host words sent from that cycle on
 
 
 def scenario(name, rnd):
@@ -170,6 +171,12 @@ def scenario(name, rnd):
         rom.append(dv.crc8_dallas(rom))
         dev = dv.OneWireDevice(4, rom, hold_us=rnd.choice([15, 30]))
         return prog, [dev], {0: [0x100, 0x233] + [0x300] * 8 + [0x100, 0x2CC, 0x244]}
+    if name == "replay":
+        prog = assemble(os.path.join(EX, "replay.s"))
+        cpb = rnd.choice([12, 23, 40])
+        drv = dv.UartDriver(8, cpb, [rnd.randrange(256) for _ in range(3)], start=300, gap=2)
+        FEED_AT[drv.end + 400] = (0, [0x200, 0x300, 2, rnd.randrange(0, 40)])
+        return prog, [drv, dv.UartMonitor(2, cpb)], {0: [0x100]}
     if name == "capture":
         src = open(os.path.join(HERE, "..", "sw", "tests", "test_system.py")).read()
         text = src.split('CAPTURE = """')[1].split('"""')[0]
@@ -227,6 +234,9 @@ def main(name, seed, cycles, outdir):
             m.start(mask)
         if capture_stop_at and c == capture_stop_at:
             pend[0] = [1]
+        if c in FEED_AT:
+            t_, w_ = FEED_AT[c]
+            pend.setdefault(t_, []).extend(w_)
         # host pump before step c: at most one push per cycle (one host port); none before
         # cycle 1, because the RTL replays a push in the cycle before the model sees it
         for t in range(4):
