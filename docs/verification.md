@@ -7,9 +7,9 @@ each check would have caught. Every number here can be reproduced with the comma
 
 | Level | Check | Result |
 |---|---|---|
-| Specification | Cycle-exact Python golden model, 108 tests against reference devices that only watch pins | 108 / 108 pass |
+| Specification | Cycle-exact Python golden model, 125 tests against reference devices and specification decoders that only watch pins | 125 / 125 pass |
 | Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
-| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 181 runs (≈2.2 M cycles), 0 errors |
+| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 204 runs (≈7.6 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
 | Formal proofs | Thread isolation (core) and exact transmit bit timing (LCU), SymbiYosys k-induction, unbounded | both proven; 8 / 8 planted bugs break a proof |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
@@ -31,7 +31,7 @@ The reference devices in `sw/loom/devices.py` (UART monitor and driver, SPI targ
 with clock stretching, a logic recorder) see nothing but pin levels, cycle by cycle, like a real
 peripheral or a logic analyser. A wrong line-coding unit cannot pass by agreeing with itself.
 
-What the 108 tests cover:
+What the 125 tests cover:
 
 - **Instruction set** (`test_isa.py`): every instruction's result, flags and timing, including
   the barrel rule that a thread runs exactly once every 4 cycles.
@@ -51,6 +51,23 @@ What the 108 tests cover:
   note 27's example, 0xA2). Two negative tests show the checkers are not just accepting
   whatever LOOM sends: 0.24 µs WS2812 pulses are flagged, and a 1-Wire target that holds its
   0 bits for only 10 µs is read wrongly.
+- **Eleven more protocols, firmware only** (`test_protocols2.py`): CAN 2.0A, LIN, Modbus RTU,
+  DMX512, DShot600, NEC infrared, Wiegand, PS/2 keyboard and a quadrature encoder (with WS2812
+  and 1-Wire above). Each is checked by a decoder in `sw/loom/decoders.py` written from the
+  protocol's specification, in microseconds, at 30 ns per cycle: the CAN receiver
+  (`CanNode`) removes stuff bits, checks the CRC-15, the fixed-form bits and the end of frame,
+  and drives the ACK slot; the LIN decoder needs a break of at least 13 bit times and checks the
+  protected ID and the enhanced checksum; the Modbus decoder checks CRC-16/MODBUS, the
+  3.5-character silence and that driver-enable covers the whole frame; DMX512 checks break and
+  mark-after-break lengths; DShot600 the pulse widths and the 4-bit CRC; NEC the 9 ms / 4.5 ms
+  leader, the 38 kHz carrier and the inverted bytes; Wiegand both parity bits; PS/2 the clock
+  period, odd parity and stop bit, and that the keyboard waits while the host holds the clock
+  low. The decoders' own CRCs and checksums reproduce published check values
+  (CRC-16/MODBUS 0x4B37, the Modbus specification's read-holding-registers frame, LIN 2.x PIDs),
+  and `test_checkers_reject_bad_frames` gives them broken frames (a flipped parity bit, a wrong
+  CRC, a bad checksum, driver-enable released early) to show they report them. The quadrature
+  test also runs the encoder faster than the program can poll and checks that it counts the
+  missed steps instead of miscounting silently.
 - **Record and replay** (`test_replay.py`): `replay.s` records a random waveform (pulses from 1
   to 150,000 cycles, so the recording includes overflow entries) and plays it back on another
   pin with every interval between edges identical; a UART stream is cloned three times and
@@ -60,7 +77,7 @@ What the 108 tests cover:
   recorded signal; the exact replay timing rule.
 
 ```
-cd sw && python3 -m pytest -q        # 108 passed
+cd sw && python3 -m pytest -q        # 125 passed
 ```
 
 Writing the model first also found design problems early, while they were cheap to fix:
@@ -111,12 +128,17 @@ Scenarios:
   300,000 cycles;
 - `replay`: record a UART stream, stop, move it to another pin and replay it twice, 3 seeds,
   30,000 cycles;
+- the protocols added in firmware: `can` (with a CAN receiver that acknowledges some frames and
+  not others), `lin`, `modbus`, `dmx512`, `dshot`, `ps2kbd` (with the host inhibiting the
+  keyboard for a random time first) and `quadrature`, 3 seeds each, 60,000 cycles (12,000 for
+  `quadrature`), with bit rates from the host lowered so whole frames fit; `nec` and `wiegand`
+  at their real timings, one whole frame each (2.4 M and 1.9 M cycles);
 - `capidle`: a 140,000-cycle capture that must write overflow entries;
 - `random`: constrained-random programs on all four threads with random pin activity and random
   host traffic, 150 seeds, 5,000 cycles each.
 
 ```
-cd verif && ./run_core_all.sh 150 5000        # 181 runs, 0 failing, about 3 minutes
+cd verif && ./run_core_all.sh 150 5000        # 204 runs, 0 failing, about 12 minutes
 ```
 
 ### Coverage
@@ -257,4 +279,9 @@ trapped in the gap, and a Metal4 routing blockage over both macros. The full his
   cycle-exact comparison, because the model has no SPI port.
 - **The demo-board script's pin layer.** `host/loom_board.py`'s command encodings are tested
   against the RTL, but its bit-banging and `ttboard` calls need a real board.
+- **Real buses for the firmware protocols.** CAN, LIN, Modbus, DMX512, DShot, NEC, Wiegand and
+  PS/2 are checked against specification decoders, not against real transceivers, ESCs,
+  receivers or a PC's keyboard port. CAN is transmit only, with one simulated receiver (no
+  arbitration against a second transmitter). The decoders were written for this project, so a
+  shared misreading of a specification would not show up.
 - **Silicon and FPGA.** No hardware run yet.

@@ -3,7 +3,7 @@
     python3 gen_core_vectors.py SCENARIO SEED CYCLES OUTDIR
 
 SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc, ws2812, onewire, replay,
-capture) or 'random' (random programs, random pin activity, random host traffic).
+nec, wiegand, dshot, dmx512, lin, modbus, can, ps2kbd, quadrature, capture) or 'random' (random programs, random pin activity, random host traffic).
 
 Files written to OUTDIR:
   prog.hex   program memory (512 words)
@@ -177,6 +177,46 @@ def scenario(name, rnd):
         drv = dv.UartDriver(8, cpb, [rnd.randrange(256) for _ in range(3)], start=300, gap=2)
         FEED_AT[drv.end + 400] = (0, [0x200, 0x300, 2, rnd.randrange(0, 40)])
         return prog, [drv, dv.UartMonitor(2, cpb)], {0: [0x100]}
+    # protocols added in firmware after the RTL was frozen (sw/tests/test_protocols2.py); bit
+    # rates that come from the host are lowered here so a frame fits in an RTL run
+    if name == "nec":
+        prog = assemble(os.path.join(EX, "nec.s"))
+        return prog, [], {0: [0, rnd.randrange(65536)]}         # one whole frame
+    if name == "wiegand":
+        prog = assemble(os.path.join(EX, "wiegand.s"))
+        return prog, [], {0: [rnd.randrange(256), rnd.randrange(65536)]}
+    if name == "dshot":
+        prog = assemble(os.path.join(EX, "dshot.s"))
+        return prog, [], {0: [7] + [rnd.randrange(4096) for _ in range(4)]}
+    if name == "dmx512":
+        prog = assemble(os.path.join(EX, "dmx512.s"))
+        n = rnd.randrange(1, 9)
+        for i in range(n // 4 + 1):
+            DMEM_INIT[64 + i] = rnd.randrange(1 << 32)
+        return prog, [], {0: [133, 64, n]}
+    if name == "lin":
+        prog = assemble(os.path.join(EX, "lin.s"))
+        frames = [(rnd.randrange(64), [rnd.randrange(256) for _ in range(rnd.choice([0, 2, 8]))]) for _ in range(2)]
+        return prog, [], {0: [40] + [x for i, d in frames for x in [i, len(d), *d]]}
+    if name == "modbus":
+        prog = assemble(os.path.join(EX, "modbus.s"))
+        reqs = [[rnd.randrange(256) for _ in range(rnd.randrange(2, 7))] for _ in range(2)]
+        return prog, [], {0: [40] + [x for r in reqs for x in [len(r), *r]]}
+    if name == "can":
+        prog = assemble(os.path.join(EX, "can.s"))
+        frames = [(rnd.randrange(2048), [rnd.randrange(256) for _ in range(rnd.randrange(9))]) for _ in range(2)]
+        frames.append((0, [0] * 8))                       # long runs: stuff bits
+        return prog, [dv.CanNode(1, 40, ack=rnd.random() < 0.7)], \
+            {0: [40] + [x for i, d in frames for x in [i, len(d), *d]]}
+    if name == "ps2kbd":
+        prog = assemble(os.path.join(EX, "ps2kbd.s"))
+        return prog, [dv.Inhibit(3, rnd.randrange(100, 3000))], {0: [100] + [rnd.randrange(256) for _ in range(3)]}
+    if name == "quadrature":
+        prog = assemble(os.path.join(EX, "quadrature.s"))
+        q = dv.Quadrature(9, 10, [rnd.choice([1, 1, -1]) for _ in range(150)], rnd.choice([12, 30, 50]))
+        FEED_AT[q.end // 2] = (0, [0])
+        FEED_AT[q.end + 100] = (0, [0x8000, 0])
+        return prog, [q], {0: []}
     if name == "capture":
         src = open(os.path.join(HERE, "..", "sw", "tests", "test_system.py")).read()
         text = src.split('CAPTURE = """')[1].split('"""')[0]

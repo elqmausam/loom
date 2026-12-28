@@ -422,3 +422,128 @@ class OneWireDevice(Device):
 
     def drive(self):
         return {self.pin: 0 if self.ours(self.c + 1) else None}
+
+
+# ----------------------------------------------------------------------------- CAN
+def crc15_can(bits):
+    crc = 0
+    for bit in bits:
+        fb = ((crc >> 14) & 1) ^ bit
+        crc = (crc << 1) & 0x7FFF
+        if fb:
+            crc ^= 0x4599
+    return crc
+
+
+class CanNode(Device):
+    """A CAN 2.0A receiver on an open-drain bus pin, written from the CAN specification: hard
+    sync on the start of frame, sample in the middle of each bit, remove stuff bits (after five
+    equal bits the next must be their complement), check the CRC-15, the CRC delimiter, then
+    drive the ACK slot dominant (if ack) and check the ACK delimiter and end of frame.
+    cpb = clock cycles per bit. frames: (id, data); errors: everything wrong."""
+
+    def __init__(self, pin, cpb, ack=True):
+        self.pin, self.cpb, self.ack = pin, cpb, ack
+        self.frames, self.errors = [], []
+        self.state, self.prev, self.c = "idle", 1, 0
+        self.ack_from = self.ack_to = -1
+
+    def observe(self, c, lv):
+        self.c = c
+        v = b(lv, self.pin)
+        if self.state == "idle":
+            if self.prev == 1 and v == 0:                 # start of frame
+                self.t0, self.n = c, 0
+                self.bits, self.run, self.last = [], 0, None
+                self.state = "frame"
+                self.want = None
+        elif c == self.t0 + self.n * self.cpb + self.cpb // 2:
+            self.sample(v)
+            self.n += 1
+        self.prev = v
+
+    def sample(self, v):
+        if self.state == "frame":
+            if self.run == 5:                             # a stuff bit is due
+                if v == self.last:
+                    self.errors.append(("stuff", self.n))
+                    self.state = "idle"
+                    return
+                self.run, self.last = 1, v
+                if self.want is not None and len(self.bits) == self.want:
+                    self.state = "delim"
+                return
+            self.run = self.run + 1 if v == self.last else 1
+            self.last = v
+            self.bits.append(v)
+            if len(self.bits) == 19:
+                dlc = int("".join(map(str, self.bits[15:19])), 2)
+                self.want = 19 + 8 * min(dlc, 8) + 15
+            if self.want is not None and len(self.bits) == self.want and self.run < 5:
+                self.state = "delim"
+        elif self.state == "delim":
+            if v != 1:
+                self.errors.append(("crc delimiter",))
+            if self.ack:
+                start = self.t0 + self.n * self.cpb + self.cpb
+                self.ack_from, self.ack_to = start, start + self.cpb
+            self.state, self.k = "ack", 0
+        elif self.state == "ack":
+            if self.ack and v != 0:
+                self.errors.append(("ack slot",))
+            self.state = "eof"
+        elif self.state == "eof":
+            if v != 1:
+                self.errors.append(("eof", self.k))
+            self.k += 1
+            if self.k == 8:                               # ACK delimiter + 7 EOF bits
+                bits = self.bits
+                if bits[0] != 0:
+                    self.errors.append(("sof",))
+                ident = int("".join(map(str, bits[1:12])), 2)
+                if bits[12] or bits[13] or bits[14]:
+                    self.errors.append(("rtr/ide/r0", bits[12:15]))
+                dlc = int("".join(map(str, bits[15:19])), 2)
+                data = [int("".join(map(str, bits[19 + 8 * i:27 + 8 * i])), 2) for i in range(min(dlc, 8))]
+                crc = int("".join(map(str, bits[-15:])), 2)
+                if crc15_can(bits[:-15]) != crc:
+                    self.errors.append(("crc", ident))
+                self.frames.append((ident, data))
+                self.state = "idle"
+
+    def drive(self):
+        return {self.pin: 0 if self.ack_from <= self.c + 1 < self.ack_to else None}
+
+
+class Inhibit(Device):
+    """A host holding the PS/2 clock low until `until` (the host inhibits the keyboard)."""
+
+    def __init__(self, pin, until):
+        self.pin, self.until, self.c = pin, until, 0
+
+    def observe(self, c, lv):
+        self.c = c
+
+    def drive(self):
+        return {self.pin: 0 if self.c + 1 < self.until else None}
+
+
+class Quadrature(Device):
+    """Drives A, B through a list of steps (+1 / -1), one every `period` cycles."""
+
+    def __init__(self, a, b_, steps, period, start=200):
+        self.a, self.b_ = a, b_
+        seq = [(0, 0), (1, 0), (1, 1), (0, 1)]           # A leads B going up
+        self.wave, k, t = [], 0, start
+        for s in steps:
+            k = (k + s) % 4
+            self.wave.append((t, seq[k]))
+            t += period
+        self.v, self.end = seq[0], t
+
+    def observe(self, c, lv):
+        while self.wave and self.wave[0][0] <= c + 1:
+            self.v = self.wave.pop(0)[1]
+
+    def drive(self):
+        return {self.a: self.v[0], self.b_: self.v[1]}
