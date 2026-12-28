@@ -32,6 +32,9 @@ Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 33.3 
 | Capture and replay | none | none | edge-compressed timestamped capture, exact replay |
 | Thread-to-thread | via the CPU | shared memory | hardware channels |
 
+The same comparison with real PIO programs, protocol by protocol, including where PIO is
+better: [pio_comparison.md](pio_comparison.md).
+
 Why a barrel: four threads take turns in one pipeline, one instruction each per four cycles,
 always. With no stalls and no hazard logic, a thread's timing is exactly what its program says
 (8.3 MIPS per thread at the 33.3 MHz build clock), no matter what the other threads do. That turns concurrency from

@@ -129,10 +129,12 @@ ready-made demos for UART, WS2812, 1-Wire and record-and-replay. See [host/READM
 
 I wanted to know if one small chip could speak protocols that nobody had told it about when it
 was made. Microcontrollers do it with bit-banging, but then an interrupt or a second protocol
-ruins the timing. The RP2040's PIO fixes the timing, but its four state machines share 32 instructions
-and have no add, so a CRC or a checksum goes back to the CPU. LOOM's answer is
-the barrel: four threads that each get exactly one instruction every four cycles, so the timing
-of one thread can't be touched by the others, and a small line-coding unit per thread for the
+ruins the timing. The RP2040's PIO fixes the timing, but its four state machines share 32
+instructions and can't add, so a CRC or a checksum goes back to the CPU. I counted this on real
+programs: CAN and USB each fill a whole PIO block and still leave bit stuffing and the CRC to
+the ARM core ([docs/pio_comparison.md](docs/pio_comparison.md)). LOOM's answer is the barrel:
+four threads that each get exactly one instruction every four cycles, so the timing of one
+thread can't be touched by the others, and a small line-coding unit per thread for the
 bit-level work that firmware is too slow for.
 
 I froze the instruction set against a Python model before writing any Verilog, and every
@@ -150,6 +152,8 @@ chip.
 
 - [docs/architecture.md](docs/architecture.md): why LOOM is built this way, and how it compares
   with the RP2040 PIO and the TI PRU
+- [docs/pio_comparison.md](docs/pio_comparison.md): LOOM against real RP2040 PIO programs
+  (official examples, can2040, Pico-PIO-USB), protocol by protocol, including where PIO wins
 - [docs/isa.md](docs/isa.md): the full instruction set (v1.1)
 - [docs/verification.md](docs/verification.md): verification and hardening
 - [docs/info.md](docs/info.md): pinout and host commands (the Tiny Tapeout datasheet page)
