@@ -48,7 +48,10 @@ def decode(rec, names, decoders, annotations, downsample=30, invert=()):
         write_vcd(rec, names, p, invert)
         cmd = ["sigrok-cli", "-i", p, "-I", f"vcd:downsample={downsample}",
                "-P", ",".join(decoders), "-A", annotations]
-        env = dict(os.environ, SIGROKDECODE_DIR=FIXES)
+        # sigrok-cli runs its decoders in its own embedded Python. A PYTHONHOME or PYTHONPATH
+        # meant for another Python (OSS CAD Suite, ROS, a venv) breaks it, so leave them out.
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONHOME", "PYTHONPATH")}
+        env["SIGROKDECODE_DIR"] = FIXES
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
         if r.returncode:
             raise RuntimeError(r.stderr)
