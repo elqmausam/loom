@@ -1,0 +1,20 @@
+name: oracles
+
+# Checks LOOM's protocol programs with sigrok's protocol decoders (libsigrokdecode), which
+# this project did not write. See sw/oracles/.
+on: [push, workflow_dispatch]
+
+jobs:
+  sigrok:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install sigrok-cli and pytest
+        run: sudo apt-get update && sudo apt-get install -y sigrok-cli python3-pytest
+      - name: sigrok decodes every protocol it knows
+        working-directory: sw
+        run: python3 -m oracles.check_all --md oracles.md
+      - name: Report
+        if: always()
+        working-directory: sw
+        run: cat oracles.md >> "$GITHUB_STEP_SUMMARY"

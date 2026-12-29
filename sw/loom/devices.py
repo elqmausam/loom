@@ -856,7 +856,8 @@ class Scripted(Device):
 
 class I2CController(Scripted):
     """I2C controller from the I2C specification (UM10204): START, 7-bit address, ACK/NACK,
-    repeated START, STOP; honours clock stretching (waits for SCL to read high).
+    repeated START, STOP; honours clock stretching (waits for SCL to read high). SDA is taken
+    at the rising edge of SCL and must then stay put until SCL falls (an error otherwise).
     script: list of ("w", addr, [bytes]) / ("r", addr, n) / ("wr", addr, [bytes], n).
     results: per transaction (address ACK, [data ACKs] or [bytes read])."""
 
@@ -882,11 +883,14 @@ class I2CController(Scripted):
         yield T // 2 - T // 8
         self.pins(1, v)
         yield self.scl_high()                     # clock stretching
-        yield T // 4
-        s = b(self.lv, self.sda)
+        s = b(self.lv, self.sda)                  # data is taken at the rising edge
         if v == 0 and s:
             self.errors.append((self.c, "SDA high while we drive it low"))
-        yield T // 4
+        for _ in range(T // 2):                   # and must not move while SCL is high
+            yield 1
+            if b(self.lv, self.sda) != s:
+                self.errors.append((self.c, "SDA changed while SCL was high"))
+                break
         self.pins(0, v)
         self.last = s
 
@@ -1322,3 +1326,182 @@ class Sdi12Sensor(Device):
 
     def drive(self):
         return {self.pin: self.out}
+
+
+# ----------------------------------------------------------------------------- SD card
+def crc7(bits):
+    """SD CRC7 (x^7 + x^3 + 1) of a list of bits, MSB first."""
+    c = 0
+    for x in bits:
+        fb = (c >> 6 & 1) ^ x
+        c = c << 1 & 0x7F
+        if fb:
+            c ^= 0x09
+    return c
+
+
+class SdCard(Device):
+    """An SD card in SD (native) mode, the parts of the SD Physical Layer spec used to bring a
+    card up: CMD0, CMD8 (R7), CMD55 + ACMD41 (R3, ready on the second try), CMD2 (R2, CID),
+    CMD3 (R6, RCA). The card takes CMD on rising CLK edges, checks start, transmission and
+    end bits and the CRC7, and answers two clocks later, changing CMD after falling edges.
+    errors: everything wrong it saw. cmds: (index, argument) of each good command."""
+    CID = 0x0353445347303847801234567800C9  # 120 bits: MID..MDT; CRC7 and end bit added
+    RCA = 0x1234
+
+    def __init__(self, clk, cmd):
+        self.clk, self.cmd = clk, cmd
+        self.prev, self.bits, self.out, self.tx = 0, [], None, []
+        self.acmd, self.acmd41 = False, 0
+        self.errors, self.cmds = [], []
+
+    def respond(self, bits):
+        self.tx = [None, None] + bits + [None]      # N_CR = 2 clocks, then release
+
+    def r48(self, index, field, crc=True):
+        b = [0, 0] + [index >> (5 - i) & 1 for i in range(6)] + [field >> (31 - i) & 1 for i in range(32)]
+        c = crc7(b) if crc else 0x7F
+        return b + [c >> (6 - i) & 1 for i in range(7)] + [1]
+
+    def command(self, index, arg):
+        self.cmds.append((index, arg))
+        acmd, self.acmd = self.acmd, False
+        if index == 0:
+            self.acmd41 = 0
+        elif index == 8:
+            self.respond(self.r48(8, arg & 0xFFF))
+        elif index == 55:
+            self.acmd = True
+            self.respond(self.r48(55, 0x120))
+        elif index == 41 and acmd:
+            self.acmd41 += 1
+            ocr = 0x00FF8000 | (0xC0000000 if self.acmd41 >= 2 else 0)
+            b = self.r48(63, ocr, crc=False)
+            self.respond(b)
+        elif index == 2:
+            cid = [self.CID >> (119 - i) & 1 for i in range(120)]
+            c = crc7(cid)
+            body = cid + [c >> (6 - i) & 1 for i in range(7)] + [1]
+            self.respond([0, 0] + [1] * 6 + body)
+        elif index == 3:
+            self.respond(self.r48(3, self.RCA << 16 | 0x0500))
+        else:
+            self.respond(self.r48(index, 0x900))
+
+    def observe(self, c, lv):
+        ck = b(lv, self.clk)
+        if ck and not self.prev:                    # rising edge: take CMD
+            v = b(lv, self.cmd)
+            if self.out is not None and v != self.out:
+                self.errors.append((c, "CMD does not read back what the card drives"))
+            if not self.tx:
+                if self.bits or v == 0:
+                    self.bits.append(v)
+                if len(self.bits) == 48:
+                    bt, self.bits = self.bits, []
+                    if bt[1] != 1 or bt[47] != 1:
+                        self.errors.append((c, "transmission or end bit"))
+                    elif crc7(bt[:40]) != sum(x << (6 - i) for i, x in enumerate(bt[40:47])):
+                        self.errors.append((c, "command CRC7"))
+                    else:
+                        idx = sum(x << (5 - i) for i, x in enumerate(bt[2:8]))
+                        arg = sum(x << (31 - i) for i, x in enumerate(bt[8:40]))
+                        self.command(idx, arg)
+        if self.prev and not ck and self.tx:        # falling edge: next response bit
+            self.out = self.tx.pop(0)
+        self.prev = ck
+
+    def drive(self):
+        return {self.cmd: self.out}
+
+
+# ----------------------------------------------------------------------------- AVR PDI
+class AvrPdi(Device):
+    """The PDI (Program and Debug Interface) of an AVR XMEGA, from the XMEGA manual and Atmel
+    AVR1612: PDI_CLK on RESET, PDI_DATA bidirectional; the device takes DATA on rising clock
+    edges and changes it after falling edges. Frames: start 0, 8 data LSB first, even parity,
+    2 stop bits. PDI is enabled after 16 clocks with DATA high. Supported: STCS / LDCS
+    (STATUS, RESET, CTRL with its guard time), KEY (the NVM key sets STATUS.NVMEN), LDS (any
+    address and data size) from a small memory holding the device ID at 0x01000090.
+    After an instruction that reads, the device waits the guard time in idle bits, then sends
+    its bytes. errors: everything wrong it saw; insns: what it executed."""
+    NVM_KEY = [0xFF, 0x88, 0xD8, 0xCD, 0x45, 0xAB, 0x89, 0x12]
+    MEM = {0x01000090: 0x1E, 0x01000091: 0x97, 0x01000092: 0x4C}     # ATxmega128A1
+
+    def __init__(self, clk, data):
+        self.clk, self.data = clk, data
+        self.prev, self.enabled, self.high_run = 0, False, 0
+        self.frame, self.out, self.tx = [], None, []
+        self.cs = {0: 0, 1: 0, 2: 0}
+        self.pending = []                          # bytes of the instruction being received
+        self.need = None
+        self.errors, self.insns = [], []
+
+    def guard(self):
+        return {0: 128, 1: 64, 2: 32, 3: 16, 4: 8, 5: 4, 6: 2, 7: 2}[self.cs[2] & 7]
+
+    def send(self, data):
+        bits = [1] * self.guard()
+        for x in data:
+            bits += [0] + [x >> i & 1 for i in range(8)] + [bin(x).count("1") & 1, 1, 1]
+        self.tx = bits + [None]
+
+    def byte(self, x):
+        self.pending.append(x)
+        op = self.pending[0]
+        hi = op >> 5
+        if hi == 4:                                  # LDCS
+            self.insns.append(("LDCS", op & 15))
+            self.pending = []
+            self.send([self.cs.get(op & 15, 0)])
+        elif hi == 6:                                # STCS
+            if len(self.pending) == 2:
+                self.insns.append(("STCS", op & 15, x))
+                self.cs[op & 15] = x if (op & 15) != 0 else self.cs[0]
+                self.pending = []
+        elif hi == 7:                                # KEY
+            if len(self.pending) == 9:
+                key = self.pending[1:]
+                self.insns.append(("KEY", key == self.NVM_KEY))
+                if key == self.NVM_KEY:
+                    self.cs[0] |= 0x02
+                self.pending = []
+        elif hi == 0:                                # LDS
+            na, nd = (op >> 2 & 3) + 1, (op & 3) + 1
+            if len(self.pending) == 1 + na:
+                a = sum(v << (8 * i) for i, v in enumerate(self.pending[1:]))
+                self.insns.append(("LDS", hex(a), nd))
+                self.pending = []
+                self.send([self.MEM.get(a + i, 0xFF) if self.cs[0] & 2 else 0xFF for i in range(nd)])
+        else:
+            self.errors.append((None, f"instruction {op:#x} not modelled"))
+            self.pending = []
+
+    def observe(self, c, lv):
+        ck = b(lv, self.clk)
+        if ck and not self.prev:                     # rising edge: take DATA
+            v = b(lv, self.data)
+            if self.out is not None and v != self.out:
+                self.errors.append((c, "DATA does not read back what the device drives"))
+            if not self.enabled:
+                self.high_run = self.high_run + 1 if v else 0
+                if self.high_run >= 16:
+                    self.enabled = True
+            elif not self.tx:
+                if self.frame or v == 0:
+                    self.frame.append(v)
+                if len(self.frame) == 12:
+                    f, self.frame = self.frame, []
+                    x = sum(f[1 + i] << i for i in range(8))
+                    if (bin(x).count("1") + f[9]) & 1:
+                        self.errors.append((c, "parity"))
+                    elif f[10] != 1 or f[11] != 1:
+                        self.errors.append((c, "stop bits"))
+                    else:
+                        self.byte(x)
+        if self.prev and not ck and self.tx:         # falling edge: next bit out
+            self.out = self.tx.pop(0)
+        self.prev = ck
+
+    def drive(self):
+        return {self.data: self.out}

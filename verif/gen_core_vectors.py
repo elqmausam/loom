@@ -4,7 +4,8 @@
 
 SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc, ws2812, onewire, replay,
 nec, wiegand, dshot, dmx512, lin, modbus, can, ps2kbd, quadrature, swd, jtag, i2c_target,
-spi_target, sbus, midi, dali, sent, rc5, sirc, sdi12, dht22, sr04, servo, capture) or 'random' (random programs, random pin activity, random host traffic).
+spi_target, sbus, midi, dali, sent, rc5, sirc, sdi12, dht22, sr04, servo, dsi, i2s, sdcard,
+avr_pdi, usbdrift, events, replay1, capture) or 'random' (random programs, random pin activity, random host traffic).
 
 Files written to OUTDIR:
   prog.hex   program memory (512 words)
@@ -286,12 +287,66 @@ def scenario(name, rnd):
     if name == "servo":
         prog = assemble(os.path.join(EX, "servo.s"))
         return prog, [], {t_: [rnd.randrange(500, 2500)] for t_ in range(4)}
+    # the held-out draw (sw/oracles/held_out.md): DSI, I2S, SD card, AVR PDI
+    if name == "dsi":
+        prog = assemble(os.path.join(EX, "dsi.s"))
+        return prog, [], {0: [400] + [rnd.randrange(256) for _ in range(3)]}
+    if name == "i2s":
+        prog = assemble(os.path.join(EX, "i2s.s"))
+        for i in range(6):
+            DMEM_INIT[0x100 + i] = rnd.randrange(1 << 32)
+        return prog, [], {0: [rnd.choice([16, 32]), 6, 2]}
+    if name == "sdcard":
+        prog = assemble(os.path.join(EX, "sdcard.s"))
+        seq = [0x8000, 0, 0, 0, 8 | 1 << 8, 0, 0x1AA, 55 | 1 << 8, 0, 0, 41 | 3 << 8, 0x4030, 0,
+               55 | 1 << 8, 0, 0, 41 | 3 << 8, 0x4030, 0, 2 | 2 << 8, 0, 0, 3 | 1 << 8, 0, 0]
+        return prog, [dv.SdCard(14, 0)], {0: [20] + seq}
+    if name == "avr_pdi":
+        prog = assemble(os.path.join(EX, "avr_pdi.s"))
+        seq = [0, 2, 0xC2, 0x05, 9, 0xE0] + dv.AvrPdi.NVM_KEY + [1 | 1 << 8, 0x80,
+               5 | 1 << 8, 0x0C, 0x90 + rnd.randrange(3), 0x00, 0x00, 0x01]
+        return prog, [dv.AvrPdi(14, 0)], {0: [20] + seq}
     if name == "capture":
         src = open(os.path.join(HERE, "..", "sw", "tests", "test_system.py")).read()
         text = src.split('CAPTURE = """')[1].split('"""')[0]
         prog = assemble(text=text)
         drv = dv.UartDriver(8, 37, [0x48, 0x69], start=100, gap=1)
         return prog, [drv], {0: []}
+    # directed scenarios added after mutation testing showed these paths were never exercised
+    if name == "usbdrift":                    # receiver 8 % slower than the sender: RESYNC works
+        prog = assemble(os.path.join(EX, "usb_phy.s"))
+        data = [0x80] + [rnd.randrange(256) for _ in range(8)] + [0xFF, 0xFF]
+        return prog, [dv.Wire(16, 9)], {1: [26], 0: [24] + data}
+    if name == "events":                      # EVWAIT / EVSET / EVCLR handshake, both levels
+        prog = assemble(text="""
+.entry 0 a
+.entry 1 b
+a:   li    r1, 0
+la:  evwait 0
+     evclr 0
+     add   r1, r1, 1
+     push  HOST, r1
+     evset 1
+     evwait 2, 0
+     jmp   la
+b:   li    r2, 6
+lb:  wait  23
+     evset 2
+     evset 0
+     evwait 1
+     evclr 1
+     evclr 2
+     djnz  r2, lb
+     li    r3, 0x8000
+     push  HOST, r3
+hb:  jmp   hb
+""")
+        return prog, [], {}
+    if name == "replay1":                     # record and replay edges 1-3 cycles apart
+        prog = assemble(os.path.join(EX, "replay.s"))
+        drv = dv.UartDriver(8, 1, [rnd.randrange(256) for _ in range(6)], start=300, gap=rnd.randrange(1, 4))
+        FEED_AT[drv.end + 400] = (0, [0x200, 0x300, 2, 0])
+        return prog, [drv], {0: [0x100]}
     if name == "capidle":
         # capture that sees no change for more than 65,535 cycles: overflow entries
         prog = assemble(text="""

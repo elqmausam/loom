@@ -249,7 +249,9 @@ def lin_pid(i):
 
 
 def lin_checksum(pid, data):
-    s = pid
+    """LIN 2.x checksum: enhanced (over the protected ID and the data), except for the
+    diagnostic frames 0x3C and 0x3D, which use the classic checksum over the data only."""
+    s = 0 if (pid & 0x3F) in (0x3C, 0x3D) else pid
     for d in data:
         s += d
         if s > 255:
@@ -259,7 +261,7 @@ def lin_checksum(pid, data):
 
 def lin(w, baud):
     """LIN 2.x frames: break (>= 13 bits low), delimiter, sync 0x55, protected ID, data,
-    enhanced checksum. A frame ends at the next break (or the end of the recording); its last
+    checksum (enhanced; classic for the diagnostic IDs 0x3C and 0x3D). A frame ends at the next break (or the end of the recording); its last
     byte is the checksum. Returns [(id, data)], errors."""
     W = Wave(w)
     T = 1e6 / baud

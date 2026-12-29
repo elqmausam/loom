@@ -84,6 +84,9 @@ def test_lin_reference_values():
     """The decoder's PID and checksum match the LIN 2.x specification's examples."""
     assert D.lin_pid(0x3C) == 0x3C and D.lin_pid(0x10) == 0x50 and D.lin_pid(0x22) == 0xE2
     assert D.lin_checksum(0x50, [0x01, 0x02]) == 0xAC
+    # diagnostic frames (0x3C master request, 0x3D slave response) keep the classic checksum
+    assert D.lin_checksum(D.lin_pid(0x3C), [0xA5] * 8) == (~(0xA5 * 8 % 255) & 0xFF)
+    assert D.lin_checksum(D.lin_pid(0x3D), [0x01]) == 0xFE
 
 
 # ------------------------------------------------------------------ Modbus RTU

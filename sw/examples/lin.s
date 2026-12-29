@@ -1,7 +1,9 @@
 ; LIN bus commander (cars: windows, mirrors, seats). LIN is a single-wire 19.2 kbit/s bus
 ; driven through a LIN transceiver. A frame: BREAK (13 bits low), break delimiter, SYNC 0x55,
-; protected ID (6-bit ID + two parity bits), 0-8 data bytes, enhanced checksum (inverted
-; sum with carry over the protected ID and the data). Bytes are 8N1, LSB first.
+; protected ID (6-bit ID + two parity bits), 0-8 data bytes, checksum (inverted sum with
+; carry). LIN 2.x uses the enhanced checksum, over the protected ID and the data, except for
+; the diagnostic frames 0x3C and 0x3D, which keep the classic one, over the data only.
+; Bytes are 8N1, LSB first.
 ; Host protocol (thread 0): first word = clock cycles per bit (1736 at 33.3 MHz = 19.2 kbit/s),
 ; then per frame: ID (0..63), number of data bytes (0..8), the data bytes.
 ; Replies 0x8000 when the frame has been sent.
@@ -54,7 +56,11 @@ frame:
     or    r0, r0, r5
     shl   r4, r4, 7
     or    r0, r0, r4
-    mov   r6, r0                    ; checksum starts with the protected ID
+    mov   r6, r0                    ; enhanced checksum starts with the protected ID ...
+    shr   r4, r1, 1
+    bne   r4, 0x1E, enh             ; ... but 0x3C and 0x3D (ID >> 1 = 0x1E) are diagnostic
+    li    r6, 0                     ; frames: classic checksum, data only
+enh:
     call  byte
     beq   r2, 0, cs
 data:
@@ -68,7 +74,7 @@ nocarry:
     call  byte
     djnz  r2, data
 cs:
-    xor   r0, r6, 0xFF              ; enhanced checksum
+    xor   r0, r6, 0xFF              ; inverted
     call  byte
 drain:
     gets  r0, STATUS

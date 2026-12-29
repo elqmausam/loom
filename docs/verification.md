@@ -7,12 +7,15 @@ each check would have caught. Every number here can be reproduced with the comma
 
 | Level | Check | Result |
 |---|---|---|
-| Specification | Cycle-exact Python golden model, 171 tests against reference devices and specification decoders that only watch pins | 171 / 171 pass |
+| Specification | Cycle-exact Python golden model, 209 tests against reference devices and specification decoders that only watch pins (32 of them through sigrok) | 209 / 209 pass |
+| Independent decoders | sigrok's protocol decoders (libsigrokdecode, written by other people) on the model's pin recordings, every protocol they cover; for receivers, LOOM's result vs what sigrok reads off the same wire | 32 / 32 agree; found 2 LOOM bugs (fixed) and 2 sigrok bugs |
+| Flexibility | 4 protocols drawn at random from sigrok's library after the freeze, then written in firmware | 4 / 4 work, confirmed by sigrok |
 | Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
-| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 240 runs (≈14.3 M cycles), 0 errors |
+| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 261 runs (≈15.0 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
 | Formal proofs | Thread isolation (core) and exact transmit bit timing (LCU), SymbiYosys k-induction, unbounded | both proven; 8 / 8 planted bugs break a proof |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
+| Test strength | Automatic RTL mutation: operators, constants, conditions, against the lockstep runs | 207 / 250 killed (82.8 %); the 43 survivors classified, none hides a bug in a path that is used |
 | Chip top level | cocotb drives the real Tiny Tapeout pins through the SPI host port | 6 / 6 pass on RTL |
 | Gate level | The same cocotb tests on the hardened netlist (Tiny Tapeout `gl_test`) | pass |
 | Lint | Verilator `-Wall` | clean |
@@ -31,7 +34,7 @@ The reference devices in `sw/loom/devices.py` (UART monitor and driver, SPI targ
 with clock stretching, a logic recorder) see nothing but pin levels, cycle by cycle, like a real
 peripheral or a logic analyser. A wrong line-coding unit cannot pass by agreeing with itself.
 
-What the 171 tests cover:
+What the 209 tests cover:
 
 - **Instruction set** (`test_isa.py`): every instruction's result, flags and timing, including
   the barrel rule that a thread runs exactly once every 4 cycles.
@@ -94,7 +97,7 @@ What the 171 tests cover:
   recorded signal; the exact replay timing rule.
 
 ```
-cd sw && python3 -m pytest -q        # 171 passed, about 9 minutes
+cd sw && python3 -m pytest -q        # 209 passed, about 20 minutes (sigrok-cli for 32 of them)
 ```
 
 Writing the model first also found design problems early, while they were cheap to fix:
@@ -155,12 +158,17 @@ Scenarios:
   four threads), 3 seeds each, with the bit rates and time units that come from the host scaled
   down where a frame would not fit; `rc5`, `sirc` and `sdi12` at their real timings, one whole
   frame or command each (0.9 M, 0.7 M and 2.5 M cycles);
+- the held-out draw: `dsi`, `i2s`, `sdcard` (with the SD card model) and `avr_pdi` (with the
+  XMEGA PDI model), 3 seeds each;
+- three directed scenarios written because of mutation testing (section 3b): `usbdrift` (the
+  USB receiver 8 % slower than its sender), `events` (EVWAIT/EVSET/EVCLR between threads, both
+  levels), `replay1` (record and replay of edges 1-3 cycles apart), 3 seeds each;
 - `capidle`: a 140,000-cycle capture that must write overflow entries;
 - `random`: constrained-random programs on all four threads with random pin activity and random
   host traffic, 150 seeds, 5,000 cycles each.
 
 ```
-cd verif && ./run_core_all.sh 150 5000        # 240 runs, 0 failing, about 25 minutes
+cd verif && ./run_core_all.sh 150 5000        # 261 runs, 0 failing, about 40 minutes
 ```
 
 ### Coverage
@@ -222,6 +230,37 @@ cd formal && sby -f core_isolation.sby && sby -f lcu_tx_timing.sby && ./mutate.s
 
 The timing proof covers unclocked NRZ transmit without stuffing; the other modes are
 checked against the model in simulation.
+
+## 3b. Mutation testing of the RTL
+
+`verif/mutate_rtl.py` makes every one-token change of six kinds to `loom_core.v` and
+`loom_lcu.v`: swap `==`/`!=`, `&&`/`||`, `&`/`|`, `+`/`-`, `<`/`<=`, `>`/`>=`; flip `1'b0`/`1'b1`;
+drop a `~` or `!`; negate an `if` condition. That gives 478 possible mutants; 250 were drawn at
+random (seed 2027) and all compiled. Each was run against model vectors made in advance and
+killed by the first run that differed from the model in any pin, any executed instruction,
+any word sent to the host or any register.
+
+| Pass | Runs | Killed |
+|---|---|---|
+| First | 8 random programs and 15 protocol runs | 191 of 250 |
+| Second, on the 59 survivors | the rest of the regression, 32 more random programs, and 3 directed scenarios written because of the first pass's survivors (a USB receiver 8 % slower than its sender, so RESYNC has to work; an event-flag handshake; replay of edges 1-3 cycles apart) | 16 more |
+| **In all** | | **207 of 250 (82.8 %)** |
+
+The 43 that survive, one by one (`verif/mutants.md` lists them):
+
+| Kind | Count | What it means |
+|---|---|---|
+| Not in the chip | 3 | Inside `generate if (REG_IN)`, which the core instantiates with `REG_IN(0)`; only the LCU's own formal proof builds it |
+| Defaults that are always overwritten | 12 | The first line of an `always @*` block sets a default that every path that matters sets again (`cond`, `done`, `b`, `sym`, overlay levels) |
+| Redundant memory enables | 2 | An extra or a missing read enable on a cycle where the value is read again before use |
+| Reset values overwritten before use | 5 | Write-back and replay registers that are written before anything reads them |
+| Host-port paths | 6 | The host's program-memory and data-memory access and the host-out FIFO pop; the core testbench loads memories directly, so only the cocotb tests reach these, and they were not part of this run |
+| Features no test uses | 15 | Receiving with CAN-style (equal-bit) stuffing and its stuff-error flag, TRX with NRZI, a full capture buffer (512 entries), starting a capture while a replay runs, a 32-bit CRC, the receive-overrun flag, cancelling a transfer mid-word, pin numbers above 19 |
+
+The last row is the useful one: it is a list of LCU features that are in the silicon but that
+no program and no test uses yet. The first two rows of the second pass came from the same kind
+of list: the USB receiver had never been run against a sender with a different clock, so
+RESYNC had never had anything to correct.
 
 ## 4. The chip on its real pins (cocotb)
 
@@ -293,7 +332,58 @@ Two layout fixes also stayed in: a placement blockage between the two SRAMs, so 
 trapped in the gap, and a Metal4 routing blockage over both macros. The full history is in
 `synth/area_report.md`.
 
-## 6. What is not verified yet
+## 6. Independent decoders (sigrok)
+
+`sw/oracles/` turns a model run's pin recording (a `Recorder`) into a VCD file and runs
+`sigrok-cli` on it with sigrok's decoder for the protocol: `python3 -m oracles.check_all`
+(also `tests/test_oracles.py`, and the `oracles` workflow in CI, which installs sigrok-cli).
+Transmitters are checked by what sigrok decodes; receivers by comparing LOOM's result with what
+sigrok reads off the same wire; target modes (I²C, SPI) by sigrok decoding both sides.
+
+| Decoders | Protocols |
+|---|---|
+| `uart`, `spi`, `i2c` | UART TX and RX, SPI controller modes 0-3, I²C controller, I²C and SPI targets |
+| `can`, `lin`, `modbus`, `dmx512` (fixed), `dali`, `midi` | CAN 2.0A, LIN 2.x, Modbus RTU, DMX512, DALI, MIDI |
+| `swd`, `jtag` | SWD (reads DPIDR 0x2BA01477 and the AP IDR), JTAG (both IDCODEs of a 3-device chain) |
+| `onewire_link` + `onewire_network`, `rgb_led_ws281x`, `ps2` (fixed), `wiegand` | 1-Wire READ ROM, WS2812, PS/2 device, Wiegand 26 |
+| `ir_nec`, `ir_rc5` | NEC and RC5 (through a model of an IR receiver module's envelope) |
+| `am230x`, `pwm`, `graycode` | DHT22, servo period and duty, quadrature count |
+| `uart` with 8E2 / 7E1 inverted | SBUS (bytes, unpacked here, vs LOOM's 16 channels), SDI-12 (both directions on one wire) |
+| `dsi`, `i2s`, `sdcard_sd`, `avr_pdi` | the four protocols of the held-out draw |
+
+What it found:
+
+- **I²C target ACK late at 400 kHz** (a LOOM bug). My `I2CController` took SDA a quarter
+  period into SCL's high time; sigrok takes it at the rising edge, as UM10204 says. At 400 kHz
+  the firmware set its ACK about 50 cycles after SCL fell, later than the 41-cycle low time.
+  Fix: clock stretching after every byte (`i2c_target.s`), which UM10204 allows. The
+  controller model now takes SDA at the rising edge and flags SDA moving while SCL is high; it
+  fails the old firmware (3 errors) and passes the new one at 100 and 400 kHz.
+- **LIN diagnostic frames 0x3C/0x3D** (a LOOM bug, shared by my decoder and tests). They keep
+  the classic checksum in LIN 2.x. Fixed in `lin.s`, `decoders.lin_checksum` and the tests.
+- **CAN identifiers 0x7F0-0x7FF** are not allowed in CAN 2.0A; one of my tests used 0x7FF.
+  sigrok flagged it; the test now uses legal identifiers.
+- **sigrok's `ps2` decoder** finished an 11-bit frame on the 12th clock (the next frame's
+  start bit), so every frame after the first in a burst came out shifted. **sigrok's `dmx512`
+  decoder** skipped the start bit of a slot that follows the previous one with no mark, which
+  DMX512 allows. Fixed copies: `sw/oracles/decoders/` (ps2fix, dmx512fix), each change
+  commented.
+
+Protocols with no sigrok decoder are checked only by this project's own models: SENT, DShot600,
+Sony SIRC, HC-SR04, the CRC engine, record and replay, and the USB line coding (sigrok's USB
+decoders need D+ and D−; `usb_phy.s` drives one line).
+
+## 7. Protocols drawn at random
+
+See `sw/oracles/held_out.md` for the pool, the seed and the draw. The four programs
+(`dsi.s`, `i2s.s`, `sdcard.s`, `avr_pdi.s`) are checked by `tests/test_held_out.py` against
+models written from the specifications (an SD card from the SD Physical Layer spec, an XMEGA's
+PDI from the XMEGA manual and AVR1612), by sigrok, and on the RTL against the model (`dsi`,
+`i2s`, `sdcard`, `avr_pdi` in `run_core_all.sh`). DSI needed a second try: the first version
+used DALI's line polarity; the Tridonic specification (V2.0) says DSI idles low, has an uncoded
+start bit and sends a 1 as high-then-low.
+
+## 8. What is not verified yet
 
 - **Formal proofs beyond the two above.** Receive, clocked modes, line codes other than NRZ,
   bit stuffing, capture/replay and the SPI host port are verified in simulation only.
@@ -304,8 +394,8 @@ trapped in the gap, and a Metal4 routing blockage over both macros. The full his
 - **Real buses for the firmware protocols.** Every protocol added after the freeze is checked
   against specification decoders and device models, not against real transceivers, ESCs,
   receivers, sensors, a Cortex-M or a PC's keyboard port. CAN is transmit only, with one simulated receiver (no
-  arbitration against a second transmitter). The decoders were written for this project, so a
-  shared misreading of a specification would not show up.
+  arbitration against a second transmitter). sigrok's decoders cover most protocols (section
+  6); the ones they don't are checked only by models written for this project.
 - **Speed limits of the target modes.** The I²C and SPI targets poll their pins in firmware, so
   they are tested to 400 kHz (I²C) and 250 kHz (SPI SCK), not beyond.
 - **Silicon and FPGA.** No hardware run yet.

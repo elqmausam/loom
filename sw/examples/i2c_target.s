@@ -5,7 +5,9 @@
 ;   a write of just the pointer, then a repeated START and a read, works as usual.
 ; Every byte written is also reported to the host. Addresses that aren't ours are ignored.
 ; Firmware only: SCL and SDA are polled together in one INP so START, STOP and data are told
-; apart from a single sample. Tested at 100 and 400 kHz.
+; apart from a single sample. After each byte LOOM holds SCL low (clock stretching, part of
+; the I2C standard) while it decides to ACK or gets the next byte ready, so every bit is on
+; SDA before SCL rises. Tested at 100 and 400 kHz, and checked with sigrok's I2C decoder.
 ;   SCL = UIO6, SDA = UIO7 (open drain, with pull-ups)
 ; Host protocol (thread 0): first word = own 7-bit address. Replies: pointer << 8 | data for
 ; every byte written.
@@ -35,7 +37,7 @@ start:
     call  rbyte                     ; address byte
     bne   r0, 0, cond
     shr   r2, r1, 1
-    bne   r2, r7, idle              ; not us: wait for the next START
+    bne   r2, r7, notus
     call  ack
     bbs   r1, 0, rd
     call  rbyte                     ; register pointer
@@ -56,32 +58,45 @@ wr:
 cond:                               ; START or STOP in the middle of a byte
     beq   r0, 1, start
     jmp   idle
+notus:                              ; not our address: let go of SCL, wait for the next START
+    poe   SCL, 0
+    jmp   idle
 
-rd:                                 ; send bytes until the controller NACKs
-    and   r6, r6, 0xFF
+rd:                                 ; send bytes until the controller NACKs. SCL is held low
+    and   r6, r6, 0xFF              ; by us here, so the first bit can be got ready
     ldm   r1, r6, REGS, 0
     add   r6, r6, 1
     li    r3, 8
-rbit:
     shr   r4, r1, 7
     and   r4, r4, 1
     xor   r4, r4, 1
     oep   r4, SDA, 1                ; a 0 pulls SDA low, a 1 releases it
-    shl   r1, r1, 1
+    poe   SCL, 0                    ; let the clock go
+rbit:
+    shl   r1, r1, 1                 ; the next bit, ready before this one's clock ends
+    shr   r4, r1, 7
+    and   r4, r4, 1
+    xor   r4, r4, 1
     waitp SCL, 1
     waitp SCL, 0
-    djnz  r3, rbit
+    djnz  r3, rnext
     poe   SDA, 0                    ; release for the controller's ACK
     waitp SCL, 1
     inp   r4, SDA, 1
     waitp SCL, 0
-    beq   r4, 0, rd
-    jmp   idle                      ; NACK: the controller sends STOP or a repeated START next
+    bne   r4, 0, idle               ; NACK: the controller sends STOP or a repeated START next
+    poe   SCL, 1                    ; ACK: hold the clock while the next byte is fetched
+    jmp   rd
+rnext:
+    oep   r4, SDA, 1                ; straight after SCL falls
+    jmp   rbit
 
-ack:                                ; pull SDA low for the 9th clock (SCL is low now)
-    poe   SDA, 1
+ack:                                ; SCL is held low by us: pull SDA low, let SCL go for the
+    poe   SDA, 1                    ; 9th clock, then hold SCL low again after it
+    poe   SCL, 0
     waitp SCL, 1
     waitp SCL, 0
+    poe   SCL, 1
     poe   SDA, 0
     ret
 
@@ -90,6 +105,7 @@ ack:                                ; pull SDA low for the 9th clock (SCL is low
 rbyte:
     li    r1, 0
     li    r3, 8
+    poe   SCL, 0                    ; release the clock if we were holding it
 rb_bit:
     waitp SCL, 1
     inp   r4, SDA, 1
@@ -107,5 +123,6 @@ rb_out:
     ret
 rb_low:
     djnz  r3, rb_bit
+    poe   SCL, 1                    ; a whole byte: hold SCL low until we are ready
     li    r0, 0
     ret

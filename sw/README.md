@@ -7,7 +7,8 @@ loom/asm.py      assembler   (python3 -m loom.asm examples/uart.s -o uart.hex --
 loom/devices.py  reference devices: UART monitor/driver, SPI target, I2C target, WS2812 strip,
                  1-Wire target, CAN receiver, recorder, quadrature encoder, SWD target,
                  JTAG chain (IEEE 1149.1 TAPs), I2C and SPI controllers, SBUS and MIDI
-                 senders, DALI gear, SDI-12 sensor, DHT22, HC-SR04
+                 senders, DALI gear, SDI-12 sensor, DHT22, HC-SR04, SD card (SD mode),
+                 AVR XMEGA PDI
 loom/decoders.py offline decoders written from each protocol's spec (NEC, RC5, Sony SIRC,
                  Wiegand, DShot, DMX512, LIN, Modbus RTU, PS/2, SENT, UART), working on recorded waveforms in microseconds
 loom/sim.py      run a program with a scripted host
@@ -17,7 +18,11 @@ examples/        uart.s  spi.s  i2c.s  crc.s  usb_phy.s  bridge.s (4 protocols a
                  nec.s  wiegand.s  ps2kbd.s  quadrature.s  swd.s  jtag.s  i2c_target.s
                  spi_target.s  sbus.s  midi.s  dali.s  sent.s  sdi12.s  rc5.s  sirc.s
                  dht22.s  sr04.s  servo.s
-tests/           171 tests
+                 from the held-out draw: dsi.s  i2s.s  sdcard.s  avr_pdi.s
+oracles/         sigrok's decoders as independent checkers: check_all.py (python3 -m
+                 oracles.check_all), sigrok.py (VCD bridge), decoders/ (two fixed sigrok
+                 decoders), held_out.md and draw_held_out.py (the random draw)
+tests/           209 tests (test_oracles.py is skipped without sigrok-cli)
 ```
 
 Run from this folder:

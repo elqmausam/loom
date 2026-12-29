@@ -48,7 +48,9 @@ input (`quadrature.s`, `ui[4]`, `ui[5]`). Debug and target modes: SWD host (`swd
 `ui[7]`, `uo_out[6]`), DALI (`dali.s`, `uio[2]`), SENT (`sent.s`, `uo_out[7]`), SDI-12
 (`sdi12.s`, `uio[1]`, bus pulled to marking). Sensors and outputs: DHT22 (`dht22.s`, `uio[5]`),
 HC-SR04 (`sr04.s`, TRIG `uo_out[2]`, ECHO `ui[6]`), RC5 and Sony SIRC infrared (`rc5.s`,
-`sirc.s`, `uo_out[5]`), four servos (`servo.s`, `uo_out[1..4]`). `test/test.py` shows the whole host sequence, and
+`sirc.s`, `uo_out[5]`), four servos (`servo.s`, `uo_out[1..4]`). From the held-out draw: DSI (`dsi.s`, `uio[2]`), I²S
+(`i2s.s`, SCK/WS/SD `uo_out[2..4]`), SD card in SD mode (`sdcard.s`, CLK `uo_out[2]`, CMD
+`uio[0]`), AVR PDI (`avr_pdi.s`, PDI_CLK `uo_out[2]`, PDI_DATA `uio[0]`). `test/test.py` shows the whole host sequence, and
 `host/loom_board.py` does the same from the demo board's RP2350 in MicroPython.
 
 ## External hardware
