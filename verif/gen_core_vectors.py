@@ -3,7 +3,8 @@
     python3 gen_core_vectors.py SCENARIO SEED CYCLES OUTDIR
 
 SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc, ws2812, onewire, replay,
-nec, wiegand, dshot, dmx512, lin, modbus, can, ps2kbd, quadrature, capture) or 'random' (random programs, random pin activity, random host traffic).
+nec, wiegand, dshot, dmx512, lin, modbus, can, ps2kbd, quadrature, swd, jtag, i2c_target,
+spi_target, sbus, midi, dali, sent, rc5, sirc, sdi12, dht22, sr04, servo, capture) or 'random' (random programs, random pin activity, random host traffic).
 
 Files written to OUTDIR:
   prog.hex   program memory (512 words)
@@ -119,6 +120,7 @@ def random_program(rnd):
 
 DMEM_INIT = {}                     # address -> word, loaded into data memory before cycle 0
 FEED_AT = {}                       # cycle -> (thread, [words]): host words sent from that cycle on
+PULL_DOWN = 0                      # pins whose bus rests low (SDI-12)
 
 
 def scenario(name, rnd):
@@ -217,6 +219,73 @@ def scenario(name, rnd):
         FEED_AT[q.end // 2] = (0, [0])
         FEED_AT[q.end + 100] = (0, [0x8000, 0])
         return prog, [q], {0: []}
+    # the third batch: debug ports, LOOM as a target, SBUS/MIDI, lighting, sensors, IR, servos
+    if name == "swd":
+        prog = assemble(os.path.join(EX, "swd.s"))
+        return prog, [dv.SwdTarget(13, 0, wait_first=rnd.randrange(2))], \
+            {0: [8, 0x100, 0b0010, 0b1000, 0xF0, 0, 0b1111, 0b1110, 0b0100, 0, 0x5000, 0b0110]}
+    if name == "jtag":
+        prog = assemble(os.path.join(EX, "jtag.s"))
+        taps = [dv.JtagTap(rnd.randrange(2, 7), rnd.choice([None, rnd.randrange(1 << 31) << 1 | 1]))
+                for _ in range(rnd.randrange(1, 4))]
+        n = sum(t_.irlen for t_ in taps)
+        return prog, [dv.JtagChain(14, 15, 16, 8, taps)], \
+            {0: [8, 0x100, 0x200 | min(n, 16), rnd.randrange(65536), 0x300 | 20, rnd.randrange(65536), 15]}
+    if name == "i2c_target":
+        prog = assemble(os.path.join(EX, "i2c_target.s"))
+        for i in range(0x100, 0x120):
+            DMEM_INIT[i] = rnd.randrange(256)
+        ctl = dv.I2CController(6, 7, 400, [("w", 0x42, [3, rnd.randrange(256), rnd.randrange(256)]),
+                                           ("w", 0x11, [1]), ("wr", 0x42, [2], 3)])
+        return prog, [ctl], {0: [0x42]}
+    if name == "spi_target":
+        prog = assemble(os.path.join(EX, "spi_target.s"))
+        for i in range(0x100, 0x180):
+            DMEM_INIT[i] = rnd.randrange(256)
+        ctl = dv.SpiController(8, 9, 10, 13, 250, [[0x05, rnd.randrange(256), rnd.randrange(256)],
+                                                    [0x84, 0, 0, 0], [0xFF, 0, 0]], gap_us=5)
+        return prog, [ctl], {0: []}
+    if name == "sbus":
+        prog = assemble(os.path.join(EX, "sbus.s"))
+        frames = [(12000 + i * 50000, dv.sbus_frame([rnd.randrange(2048) for _ in range(16)],
+                                                    failsafe=i)) for i in range(2)]
+        s = dv.SerialSender(11, 120, frames, parity="even", stop=2, invert=True,
+                            corrupt={(1, rnd.randrange(25)): "parity"})
+        return prog, [s], {0: [120]}            # 120 cycles per bit leaves time between bytes
+    if name == "midi":
+        prog = assemble(os.path.join(EX, "midi.s"))
+        stream = [0x90, 60, 100, 62, 0xF8, 101, 0xC3, 5, 7, 0xF0, 1, 0xF7, 0xB0, 7, 127, 0xF6]
+        msgs = [rnd.choice([0x90, 0x80]) << 8 | rnd.randrange(128) for _ in range(4)]
+        return prog, [dv.SerialSender(12, 40, [(2000, stream)])], \
+            {0: [40], 1: [40] + [x for v in msgs for x in (v, rnd.randrange(128))]}
+    if name == "dali":
+        prog = assemble(os.path.join(EX, "dali.s"))
+        g = dv.DaliGear(2, 200, addr=5, level=rnd.randrange(256))
+        return prog, [g], {0: [400, 50, (5 << 1 | 1) << 8 | 0xA0, (5 << 1 | 1) << 8 | 0x91]}
+    if name == "sent":
+        prog = assemble(os.path.join(EX, "sent.s"))
+        return prog, [], {0: [10, rnd.randrange(4096), rnd.randrange(4096)]}
+    if name == "rc5":
+        prog = assemble(os.path.join(EX, "rc5.s"))
+        return prog, [], {0: [rnd.randrange(2) << 15 | rnd.randrange(32) << 8 | rnd.randrange(128)]}
+    if name == "sirc":
+        prog = assemble(os.path.join(EX, "sirc.s"))
+        return prog, [], {0: [rnd.randrange(32) << 8 | rnd.randrange(128)]}
+    if name == "sdi12":
+        global PULL_DOWN
+        prog = assemble(os.path.join(EX, "sdi12.s"))
+        PULL_DOWN = 1 << 1
+        return prog, [dv.Sdi12Sensor(1, "0")], {0: [27778, ord("?"), ord("!")]}
+    if name == "dht22":
+        prog = assemble(os.path.join(EX, "dht22.s"))
+        return prog, [dv.Dht22(5, rnd.randrange(1000), rnd.randrange(-400, 800),
+                               bad_checksum=rnd.random() < 0.3)], {0: [1]}
+    if name == "sr04":
+        prog = assemble(os.path.join(EX, "sr04.s"))
+        return prog, [dv.HcSr04(14, 11, rnd.randrange(20, 300))], {0: [48, 1]}
+    if name == "servo":
+        prog = assemble(os.path.join(EX, "servo.s"))
+        return prog, [], {t_: [rnd.randrange(500, 2500)] for t_ in range(4)}
     if name == "capture":
         src = open(os.path.join(HERE, "..", "sw", "tests", "test_system.py")).read()
         text = src.split('CAPTURE = """')[1].split('"""')[0]
@@ -256,6 +325,7 @@ def main(name, seed, cycles, outdir):
     with open(os.path.join(outdir, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in words))
     m = Loom(words, prog.entries, devices=devs)
+    m.pullup &= ~PULL_DOWN
     for a, v in DMEM_INIT.items():
         m.dmem[a] = v
     with open(os.path.join(outdir, "dmem.hex"), "w") as f:

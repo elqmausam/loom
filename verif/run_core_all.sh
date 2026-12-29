@@ -13,10 +13,17 @@ for s in 1 2 3; do
   run replay $s 30000
   for sc in dshot dmx512 lin modbus can ps2kbd; do run $sc $s 60000; done
   run quadrature $s 12000
+  run swd $s 25000; run jtag $s 40000; run i2c_target $s 40000; run spi_target $s 40000
+  run sbus $s 120000; run midi $s 30000; run dali $s 40000; run sent $s 60000
+  run dht22 $s 260000; run sr04 $s 100000; run servo $s 120000
 done
 # NEC and Wiegand keep their real timings (one frame is millions of cycles): one seed each
 run nec 1 2400000
 run wiegand 1 1900000
+# RC5, SIRC and SDI-12 keep their real timings too: one whole frame or command each
+run rc5 1 900000
+run sirc 1 700000
+run sdi12 1 2500000
 run capidle 1 140000
 for s in $(seq 1 $N); do run random $s $C; done
 echo "$total runs, $fail failing"

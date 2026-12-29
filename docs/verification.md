@@ -7,9 +7,9 @@ each check would have caught. Every number here can be reproduced with the comma
 
 | Level | Check | Result |
 |---|---|---|
-| Specification | Cycle-exact Python golden model, 125 tests against reference devices and specification decoders that only watch pins | 125 / 125 pass |
+| Specification | Cycle-exact Python golden model, 171 tests against reference devices and specification decoders that only watch pins | 171 / 171 pass |
 | Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
-| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 204 runs (≈7.6 M cycles), 0 errors |
+| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 240 runs (≈14.3 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
 | Formal proofs | Thread isolation (core) and exact transmit bit timing (LCU), SymbiYosys k-induction, unbounded | both proven; 8 / 8 planted bugs break a proof |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
@@ -31,7 +31,7 @@ The reference devices in `sw/loom/devices.py` (UART monitor and driver, SPI targ
 with clock stretching, a logic recorder) see nothing but pin levels, cycle by cycle, like a real
 peripheral or a logic analyser. A wrong line-coding unit cannot pass by agreeing with itself.
 
-What the 125 tests cover:
+What the 171 tests cover:
 
 - **Instruction set** (`test_isa.py`): every instruction's result, flags and timing, including
   the barrel rule that a thread runs exactly once every 4 cycles.
@@ -68,6 +68,23 @@ What the 125 tests cover:
   CRC, a bad checksum, driver-enable released early) to show they report them. The quadrature
   test also runs the encoder faster than the program can poll and checks that it counts the
   missed steps instead of miscounting silently.
+- **Debug ports and target modes** (`test_protocols3.py`): SWD against an ADIv5 SW-DP model
+  (`SwdTarget`: line reset, JTAG-to-SWD, request parity, turnaround and read-back checks, posted
+  AP reads, WAIT, lockout after a protocol error until a line reset); JTAG against a chain of
+  TAPs running the IEEE 1149.1 state machine (random chains of 1-5 devices, with and without
+  IDCODE, IR and DR shifts checked against Update-IR/DR, an empty chain and a stuck TDO);
+  LOOM as an I²C target driven by an `I2CController` from the I²C specification (100 and
+  400 kHz, repeated START, another device's address; the controller honours clock stretching) and as an SPI
+  target driven by an `SpiController` (100 and 250 kHz). SBUS frames with injected parity and
+  stop-bit errors; MIDI in, compared with a reference MIDI 1.0 parser on random streams with
+  running status, real-time bytes inside messages and SysEx; MIDI out checked for running status.
+- **Lighting, automotive, IR and sensors** (`test_protocols4.py`): DALI against a control-gear
+  model that decodes forward frames with edge-timing checks and answers queries; SENT against a
+  J2716 decoder (tick from the sync pulse, whole-tick periods, CRC-4) at two tick lengths; RC5
+  and Sony SIRC against IR decoders that find the carrier bursts and check the carrier period;
+  SDI-12 against a sensor model (break, marking, parity, answers on the same wire); DHT22 and
+  HC-SR04 against datasheet models, including a bad checksum, a reading cut short, no sensor and
+  no echo; four servos at once, each pulse within 0.04 µs and each period 20 ms.
 - **Record and replay** (`test_replay.py`): `replay.s` records a random waveform (pulses from 1
   to 150,000 cycles, so the recording includes overflow entries) and plays it back on another
   pin with every interval between edges identical; a UART stream is cloned three times and
@@ -77,7 +94,7 @@ What the 125 tests cover:
   recorded signal; the exact replay timing rule.
 
 ```
-cd sw && python3 -m pytest -q        # 125 passed
+cd sw && python3 -m pytest -q        # 171 passed, about 9 minutes
 ```
 
 Writing the model first also found design problems early, while they were cheap to fix:
@@ -133,12 +150,17 @@ Scenarios:
   keyboard for a random time first) and `quadrature`, 3 seeds each, 60,000 cycles (12,000 for
   `quadrature`), with bit rates from the host lowered so whole frames fit; `nec` and `wiegand`
   at their real timings, one whole frame each (2.4 M and 1.9 M cycles);
+- the third batch: `swd`, `jtag` (random chains), `i2c_target` (400 kHz), `spi_target`
+  (250 kHz), `sbus`, `midi` (both threads), `dali`, `sent`, `dht22`, `sr04` and `servo` (all
+  four threads), 3 seeds each, with the bit rates and time units that come from the host scaled
+  down where a frame would not fit; `rc5`, `sirc` and `sdi12` at their real timings, one whole
+  frame or command each (0.9 M, 0.7 M and 2.5 M cycles);
 - `capidle`: a 140,000-cycle capture that must write overflow entries;
 - `random`: constrained-random programs on all four threads with random pin activity and random
   host traffic, 150 seeds, 5,000 cycles each.
 
 ```
-cd verif && ./run_core_all.sh 150 5000        # 204 runs, 0 failing, about 12 minutes
+cd verif && ./run_core_all.sh 150 5000        # 240 runs, 0 failing, about 25 minutes
 ```
 
 ### Coverage
@@ -279,9 +301,11 @@ trapped in the gap, and a Metal4 routing blockage over both macros. The full his
   cycle-exact comparison, because the model has no SPI port.
 - **The demo-board script's pin layer.** `host/loom_board.py`'s command encodings are tested
   against the RTL, but its bit-banging and `ttboard` calls need a real board.
-- **Real buses for the firmware protocols.** CAN, LIN, Modbus, DMX512, DShot, NEC, Wiegand and
-  PS/2 are checked against specification decoders, not against real transceivers, ESCs,
-  receivers or a PC's keyboard port. CAN is transmit only, with one simulated receiver (no
+- **Real buses for the firmware protocols.** Every protocol added after the freeze is checked
+  against specification decoders and device models, not against real transceivers, ESCs,
+  receivers, sensors, a Cortex-M or a PC's keyboard port. CAN is transmit only, with one simulated receiver (no
   arbitration against a second transmitter). The decoders were written for this project, so a
   shared misreading of a specification would not show up.
+- **Speed limits of the target modes.** The I²C and SPI targets poll their pins in firmware, so
+  they are tested to 400 kHz (I²C) and 250 kHz (SPI SCK), not beyond.
 - **Silicon and FPGA.** No hardware run yet.

@@ -12,6 +12,8 @@ Every PIO figure is counted from published code:
   used by Klipper, commit `2988d4f`
 - [Pico-PIO-USB](https://github.com/sekigon-gonnoc/Pico-PIO-USB), the USB host/device on PIO,
   commit `619cbf2`
+- [debugprobe](https://github.com/raspberrypi/debugprobe), Raspberry Pi's own SWD debug probe
+  firmware, commit `262f962`
 
 `docs/pio_compare/run.sh` fetches those commits, counts every PIO program with
 `count_pio.py` (cross-checked against Adafruit's `adafruit_pioasm` assembler where it accepts
@@ -44,6 +46,7 @@ replies. PIO's count is only the PIO side; the CPU work is in the last column.
 | NEC IR transmit | 5 + 11 = 16 (2) | build the 32-bit frame | 55 (1) | address and command |
 | Quadrature input | 24 (1), must sit at address 0 | read the count | 28 (1) | read the count |
 | CAN 2.0 | **32 (4): a whole PIO block** | CRC-15, bit stuffing and unstuffing, frame parsing; up to ~25 % of one 125 MHz core on a saturated 1 Mbit/s bus, and it needs low interrupt latency with its code in RAM (can2040's own documentation) | 66 (1), **transmit only** | identifier, length, data; gets ACK / no ACK |
+| SWD host (ARM debug) | 11 (1) | builds the request and its parity, checks ACK, turnarounds, data parity (`sw_dp_pio.c`) | 76 (1) | request, data; gets ACK and data, parity checked |
 | USB line coding | **5 + 10 + 17 = 32 (3): a whole PIO block** | bit stuffing on transmit, CRC-5 / CRC-16, packets | 16 (2) | bytes |
 
 ## What the numbers say

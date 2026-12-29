@@ -547,3 +547,778 @@ class Quadrature(Device):
 
     def drive(self):
         return {self.a: self.v[0], self.b_: self.v[1]}
+
+
+# ----------------------------------------------------------------------------- SWD
+def parity(v):
+    return bin(v).count("1") & 1
+
+
+class SwdTarget(Device):
+    """ARM Serial Wire Debug target (ADIv5 SW-DP with one MEM-AP), from the ADIv5 spec.
+
+    The target samples SWDIO on each rising edge of SWCLK and changes SWDIO just after a rising
+    edge; the host samples before the next rising edge (the way OpenOCD's bit-banging driver
+    does). It starts in JTAG mode and only answers after: >= 50 ones, the JTAG-to-SWD sequence
+    0xE79E (LSB first), >= 50 ones, and >= 2 idle (0) cycles. After every line reset the first
+    transfer must read DPIDR. A request with a bad start, stop, park or parity bit is a protocol
+    error: no reply (the host reads ACK = 0b111 from the pull-up) until the next line reset.
+    It also checks the bus: SWDIO must be released (pulled high) in turnaround cycles, and
+    must read back what the target is driving.
+    """
+    DPIDR = 0x2BA01477                    # Cortex-M4 SW-DP
+    AP_IDR = 0x24770011                   # AHB-AP
+
+    def __init__(self, clk, dio, wait_first=0):
+        self.clk, self.dio = clk, dio
+        self.prev_clk = 0
+        self.mode, self.armed, self.ones, self.zeros = "jtag", False, 0, 0
+        self.seq, self.seqn = 0, 0
+        self.state = "reset"              # reset | idle | req | resp | error
+        self.out = None
+        self.errors, self.log = [], []
+        self.ctrl, self.select, self.rdbuff = 0, 0, 0
+        self.need_dpidr = True
+        self.wait_first = wait_first      # answer WAIT to this many AP accesses
+        self.mem = {}
+
+    def line_reset(self):
+        self.state, self.zeros, self.need_dpidr, self.out = "reset", 0, True, None
+
+    def rise(self, c, bitv):
+        self.ones = self.ones + 1 if bitv else 0
+        if self.mode == "jtag":
+            if self.ones >= 50:
+                self.armed, self.seqn = True, 0
+            elif self.armed:
+                self.seq |= bitv << self.seqn
+                self.seqn += 1
+                if self.seqn == 16:
+                    if self.seq & 0xFFFF == 0xE79E:
+                        self.mode = "swd"
+                        self.line_reset()
+                        self.ones = 0
+                    self.armed, self.seq = False, 0
+            return
+        if self.ones >= 50 and self.state != "resp":
+            self.line_reset()
+            return
+        if self.state == "reset":
+            if self.ones >= 50:
+                return
+            self.zeros = self.zeros + 1 if bitv == 0 else 0
+            if self.zeros >= 2:                 # a start bit is only seen after 2 idle cycles
+                self.state = "idle"
+        elif self.state == "idle":
+            if bitv:
+                self.state, self.req, self.reqn = "req", 1, 1
+        elif self.state == "req":
+            self.req |= bitv << self.reqn
+            self.reqn += 1
+            if self.reqn == 8:
+                self.request(c)
+        elif self.state == "resp":
+            self.respond(c, bitv)
+        # error: wait for a line reset
+
+    def request(self, c):
+        r = self.req
+        apndp, rnw, a = b(r, 1), b(r, 2), (r >> 3 & 3) << 2
+        if b(r, 6) != 0 or b(r, 7) != 1 or parity(r >> 1 & 15) != b(r, 5):
+            self.log.append(("protocol error", r))
+            self.state = "error"
+            return
+        if self.need_dpidr and not (apndp == 0 and rnw == 1 and a == 0):
+            self.errors.append((c, "first transfer after line reset was not a DPIDR read"))
+            self.state = "error"
+            return
+        ack = 1
+        if apndp and self.wait_first:
+            self.wait_first -= 1
+            ack = 2
+        self.apndp, self.rnw, self.a, self.ack = apndp, rnw, a, ack
+        if ack == 1 and rnw:
+            self.data = self.read_reg()
+        self.state, self.k = "resp", 8          # k = rising edge number within the transfer
+        self.wdata = 0
+
+    def read_reg(self):
+        if not self.apndp:
+            if self.a == 0:
+                self.need_dpidr = False
+                return self.DPIDR
+            if self.a == 4:
+                return self.ctrl | (self.ctrl & 1 << 28) << 1 | (self.ctrl & 1 << 30) << 1
+            if self.a == 0xC:
+                return self.rdbuff
+            self.errors.append((None, f"read of write-only DP register {self.a:#x}"))
+            return 0
+        reg = (self.select >> 4 & 0xF) << 4 | self.a
+        new = self.AP_IDR if reg == 0xFC else self.mem.get(reg, 0)
+        old, self.rdbuff = self.rdbuff, new                     # AP reads are posted
+        return old
+
+    def write_reg(self, v):
+        self.log.append(("write", self.apndp, self.a, v))
+        if not self.apndp:
+            if self.a == 4:
+                self.ctrl = v & 0x50000F00
+            elif self.a == 8:
+                self.select = v
+        else:
+            self.mem[(self.select >> 4 & 0xF) << 4 | self.a] = v
+
+    def respond(self, c, bitv):
+        k, ok = self.k, self.ack == 1
+        if k == 8 and bitv == 0:
+            self.errors.append((c, "host still driving SWDIO in the turnaround"))
+        if self.out is not None and bitv != self.out:
+            self.errors.append((c, "SWDIO does not read back what the target drives"))
+        if 8 <= k <= 10:
+            self.out = b(self.ack, k - 8)
+        if ok and self.rnw:
+            if 11 <= k <= 42:
+                self.out = b(self.data, k - 11)
+            elif k == 43:
+                self.out = parity(self.data)
+            elif k == 44:
+                self.out = None
+            elif k == 45:                       # the host's turnaround: line must be released
+                if bitv == 0:
+                    self.errors.append((c, "SWDIO driven in the turnaround after a read"))
+                self.log.append(("read", self.apndp, self.a, self.data))
+                self.state = "idle"
+        elif ok:
+            if k == 11:
+                self.out = None
+            elif k == 12 and bitv == 0:
+                self.errors.append((c, "SWDIO driven in the turnaround before write data"))
+            elif 13 <= k <= 44:
+                self.wdata |= bitv << (k - 13)
+            elif k == 45:
+                if bitv != parity(self.wdata):
+                    self.errors.append((c, "write data parity error"))
+                else:
+                    self.write_reg(self.wdata)
+                self.state = "idle"
+        else:                                   # WAIT or FAULT: turnaround, then idle
+            if k == 11:
+                self.out = None
+            elif k == 12:
+                self.state = "idle"
+        self.k += 1
+
+    def observe(self, c, lv):
+        ck = b(lv, self.clk)
+        if ck and not self.prev_clk:
+            self.rise(c, b(lv, self.dio))
+        self.prev_clk = ck
+
+    def drive(self):
+        return {self.dio: self.out}
+
+
+# ----------------------------------------------------------------------------- JTAG
+TAP_NEXT = {  # state: (next with TMS=0, next with TMS=1)   IEEE 1149.1 figure 6-1
+    "TLR": ("RTI", "TLR"), "RTI": ("RTI", "SelDR"),
+    "SelDR": ("CapDR", "SelIR"), "CapDR": ("ShDR", "Ex1DR"), "ShDR": ("ShDR", "Ex1DR"),
+    "Ex1DR": ("PauseDR", "UpdDR"), "PauseDR": ("PauseDR", "Ex2DR"), "Ex2DR": ("ShDR", "UpdDR"),
+    "UpdDR": ("RTI", "SelDR"),
+    "SelIR": ("CapIR", "TLR"), "CapIR": ("ShIR", "Ex1IR"), "ShIR": ("ShIR", "Ex1IR"),
+    "Ex1IR": ("PauseIR", "UpdIR"), "PauseIR": ("PauseIR", "Ex2IR"), "Ex2IR": ("ShIR", "UpdIR"),
+    "UpdIR": ("RTI", "SelDR"),
+}
+
+
+class JtagTap:
+    """One device in a chain: IR of irlen bits, IDCODE register (or none: BYPASS after reset),
+    and an 8-bit USER register selected by instruction `user`."""
+
+    def __init__(self, irlen, idcode=None, idcode_instr=1, user_instr=2):
+        self.irlen, self.idcode = irlen, idcode
+        self.idcode_instr, self.user_instr = idcode_instr, user_instr
+        self.user = 0x5A
+        self.reset()
+
+    def reset(self):
+        self.ir = self.idcode_instr if self.idcode is not None else (1 << self.irlen) - 1
+
+    def dr(self):
+        """(length, capture value) of the selected data register."""
+        if self.ir == self.idcode_instr and self.idcode is not None:
+            return 32, self.idcode
+        if self.ir == self.user_instr:
+            return 8, self.user
+        return 1, 0                                          # BYPASS captures 0
+
+
+class JtagChain(Device):
+    """A JTAG chain of TAPs, taps[0] nearest TDO (TDI -> taps[-1] -> ... -> taps[0] -> TDO), so
+    taps[0]'s register comes out first. Per IEEE 1149.1:
+    TMS and TDI are sampled on the rising edge of TCK, TDO changes on the falling edge.
+    `states` logs every TAP state change; errors are protocol violations the chain can see."""
+
+    def __init__(self, tck, tms, tdi, tdo, taps):
+        self.tck, self.tms, self.tdi, self.tdo = tck, tms, tdi, tdo
+        self.taps = taps
+        self.state, self.prev = "TLR", 0
+        self.out = 1
+        self.shift = None                          # list of per-tap bit lists while shifting
+        self.states, self.updates, self.errors = [], [], []
+
+    def regs(self):
+        if self.state in ("CapIR", "ShIR", "Ex1IR", "PauseIR", "Ex2IR"):
+            return [(t.irlen, 1) for t in self.taps]         # IR captures ...01
+        return [t.dr() for t in self.taps]
+
+    def observe(self, c, lv):
+        ck = b(lv, self.tck)
+        if ck and not self.prev:
+            self.rising(b(lv, self.tms), b(lv, self.tdi))
+        elif self.prev and not ck:
+            self.falling()
+        self.prev = ck
+
+    def rising(self, tms, tdi):
+        s = self.state
+        if s in ("CapDR", "CapIR"):
+            self.shift = [[b(v, i) for i in range(n)] for n, v in self.regs()]
+        elif s in ("ShDR", "ShIR"):
+            carry = tdi
+            for reg in reversed(self.shift):                 # TDI enters the last tap in the list
+                reg.append(carry)
+                carry = reg.pop(0)
+        elif s == "UpdIR":
+            pass
+        nxt = TAP_NEXT[s][tms]
+        if nxt == "TLR" and s != "TLR":
+            for t in self.taps:
+                t.reset()
+        if s == "Ex1IR" or s == "Ex2IR":
+            pass
+        if nxt == "UpdIR":
+            for t, reg in zip(self.taps, self.shift):
+                t.ir = sum(v << i for i, v in enumerate(reg))
+            self.updates.append(("IR", [t.ir for t in self.taps]))
+        if nxt == "UpdDR":
+            vals = [sum(v << i for i, v in enumerate(reg)) for reg in self.shift]
+            for t, v in zip(self.taps, vals):
+                if t.ir == t.user_instr:
+                    t.user = v
+            self.updates.append(("DR", vals))
+        self.state = nxt
+        if nxt != s:
+            self.states.append(nxt)
+
+    def falling(self):
+        if self.state in ("ShDR", "ShIR") and self.shift:
+            self.out = self.shift[0][0]                     # tap 0's LSB drives TDO
+        else:
+            self.out = 1
+
+    def drive(self):
+        return {self.tdo: self.out}
+
+
+# ----------------------------------------------------------------------------- controllers
+class Scripted(Device):
+    """Base for devices that run a script: a generator yielding a cycle count to wait, or a
+    function of the pin levels to wait for. self.lv is the current pin levels."""
+
+    def __init__(self):
+        self.gen, self.wait_n, self.wait_f, self.done = None, 0, None, False
+        self.lv, self.c, self.outs = 0, 0, {}
+
+    def observe(self, c, lv):
+        self.lv, self.c = lv, c
+        if self.done or self.gen is None:
+            return
+        if self.wait_n > 0:
+            self.wait_n -= 1
+            return
+        if self.wait_f is not None:
+            if not self.wait_f(lv):
+                return
+            self.wait_f = None
+        try:
+            w = next(self.gen)
+        except StopIteration:
+            self.done = True
+            return
+        if callable(w):
+            self.wait_f = w
+        else:
+            self.wait_n = max(0, w - 1)
+
+    def drive(self):
+        return dict(self.outs)
+
+
+class I2CController(Scripted):
+    """I2C controller from the I2C specification (UM10204): START, 7-bit address, ACK/NACK,
+    repeated START, STOP; honours clock stretching (waits for SCL to read high).
+    script: list of ("w", addr, [bytes]) / ("r", addr, n) / ("wr", addr, [bytes], n).
+    results: per transaction (address ACK, [data ACKs] or [bytes read])."""
+
+    def __init__(self, scl, sda, khz, script, ns=30):
+        super().__init__()
+        self.scl, self.sda = scl, sda
+        self.T = round(1e6 / khz / ns)
+        self.results, self.errors = [], []
+        self.outs = {scl: None, sda: None}
+        self.gen = self.run(script)
+
+    def pins(self, scl, sda):
+        self.outs = {self.scl: None if scl else 0, self.sda: None if sda else 0}
+
+    def scl_high(self):
+        return lambda lv: b(lv, self.scl) == 1
+
+    def bit(self, v):
+        """SCL is low on entry and on exit. Returns SDA sampled while SCL is high."""
+        T = self.T
+        yield T // 8
+        self.pins(0, v)
+        yield T // 2 - T // 8
+        self.pins(1, v)
+        yield self.scl_high()                     # clock stretching
+        yield T // 4
+        s = b(self.lv, self.sda)
+        if v == 0 and s:
+            self.errors.append((self.c, "SDA high while we drive it low"))
+        yield T // 4
+        self.pins(0, v)
+        self.last = s
+
+    def byte_out(self, v):
+        for i in range(7, -1, -1):
+            yield from self.bit(v >> i & 1)
+        yield from self.bit(1)
+        return self.last == 0                     # ACK
+
+    def byte_in(self, ack):
+        v = 0
+        for _ in range(8):
+            yield from self.bit(1)
+            v = v << 1 | self.last
+        yield from self.bit(0 if ack else 1)
+        return v
+
+    def run(self, script):
+        T = self.T
+        yield T * 4
+        for tr in script:
+            # START (or repeated START from SCL low)
+            self.pins(1, 1)
+            yield self.scl_high()
+            yield T // 2
+            self.pins(1, 0)
+            yield T // 2
+            self.pins(0, 0)
+            kind, addr = tr[0], tr[1]
+            res = []
+            if kind in ("w", "wr"):
+                aok = yield from self.byte_out(addr << 1)
+                res.append(aok)
+                acks = []
+                for v in tr[2]:
+                    acks.append((yield from self.byte_out(v)))
+                res.append(acks)
+                if kind == "wr":                   # repeated START
+                    yield T // 8
+                    self.pins(0, 1)
+                    yield T // 2
+                    self.pins(1, 1)
+                    yield self.scl_high()
+                    yield T // 2
+                    self.pins(1, 0)
+                    yield T // 2
+                    self.pins(0, 0)
+            if kind in ("r", "wr"):
+                n = tr[2] if kind == "r" else tr[3]
+                aok = yield from self.byte_out(addr << 1 | 1)
+                res.append(aok)
+                data = []
+                if aok:
+                    for i in range(n):
+                        data.append((yield from self.byte_in(i < n - 1)))
+                res.append(data)
+            # STOP
+            yield T // 8
+            self.pins(0, 0)
+            yield T // 2
+            self.pins(1, 0)
+            yield self.scl_high()
+            yield T // 2
+            self.pins(1, 1)
+            yield T * 2
+            self.results.append(tuple(res))
+
+
+class SpiController(Scripted):
+    """SPI controller, mode 0, MSB first, from the usual SPI timing: MOSI changes while SCK is
+    low, both sides sample on the rising edge. script: list of byte lists, one per CS-low
+    transaction. results: the MISO bytes of each transaction."""
+
+    def __init__(self, cs, sck, mosi, miso, khz, script, ns=30, gap_us=20):
+        super().__init__()
+        self.cs, self.sck, self.mosi, self.miso = cs, sck, mosi, miso
+        self.half = round(1e6 / khz / ns / 2)
+        self.gap = round(gap_us * 1000 / ns)
+        self.results = []
+        self.outs = {cs: 1, sck: 0, mosi: 0}
+        self.gen = self.run(script)
+
+    def run(self, script):
+        h = self.half
+        yield self.gap
+        for tr in script:
+            self.outs[self.cs] = 0
+            yield h
+            got = []
+            for v in tr:
+                r = 0
+                for i in range(7, -1, -1):
+                    self.outs[self.mosi] = v >> i & 1
+                    yield h
+                    self.outs[self.sck] = 1
+                    r = r << 1 | b(self.lv, self.miso)
+                    yield h
+                    self.outs[self.sck] = 0
+                got.append(r)
+            yield h
+            self.outs[self.cs] = 1
+            self.results.append(got)
+            yield self.gap
+
+
+# ----------------------------------------------------------------------------- serial senders
+class SerialSender(Device):
+    """Drives a pin with asynchronous serial frames from the given bytes (LSB first).
+    parity: None, "even" or "odd"; invert: idle low (as SBUS sends it).
+    frames: list of (start_cycle, [bytes]); bytes within a frame follow with no gap.
+    corrupt: {(frame, byte): "parity" | "stop"} to send a broken byte on purpose."""
+
+    def __init__(self, pin, cpb, frames, parity=None, stop=1, invert=False, corrupt=None):
+        self.pin, self.inv = pin, 1 if invert else 0
+        self.wave = []
+        corrupt = corrupt or {}
+        for fi, (t, data) in enumerate(frames):
+            for bi, byte in enumerate(data):
+                bits = [0] + [b(byte, i) for i in range(8)]
+                if parity:
+                    p = bin(byte).count("1") & 1
+                    p = p if parity == "even" else p ^ 1
+                    if corrupt.get((fi, bi)) == "parity":
+                        p ^= 1
+                    bits.append(p)
+                stops = [1] * stop
+                if corrupt.get((fi, bi)) == "stop":
+                    stops[0] = 0
+                bits += stops
+                for k, bt in enumerate(bits):
+                    self.wave.append((int(round(t + k * cpb)), bt))
+                t += len(bits) * cpb
+        self.wave.sort()
+        self.v, self.i = 1, 0
+
+    def observe(self, c, lv):
+        while self.i < len(self.wave) and self.wave[self.i][0] <= c + 1:
+            self.v = self.wave[self.i][1]
+            self.i += 1
+
+    def drive(self):
+        return {self.pin: self.v ^ self.inv}
+
+    @property
+    def end(self):
+        return self.wave[-1][0] if self.wave else 0
+
+
+def sbus_frame(channels, ch17=0, ch18=0, lost=0, failsafe=0):
+    """The 25 bytes of an SBUS frame (Futaba S.BUS): 0x0F, 16 channels x 11 bits packed LSB
+    first into 22 bytes, flags, 0x00."""
+    bits = 0
+    for i, v in enumerate(channels):
+        bits |= (v & 0x7FF) << (11 * i)
+    data = [(bits >> (8 * k)) & 0xFF for k in range(22)]
+    flags = ch17 | ch18 << 1 | lost << 2 | failsafe << 3
+    return [0x0F] + data + [flags, 0x00]
+
+
+# ----------------------------------------------------------------------------- MIDI
+MIDI_LEN = {0x8: 2, 0x9: 2, 0xA: 2, 0xB: 2, 0xC: 1, 0xD: 1, 0xE: 2}
+MIDI_SYS_LEN = {0xF1: 1, 0xF2: 2, 0xF3: 1, 0xF6: 0}
+
+
+def midi_parse(stream):
+    """Reference MIDI 1.0 parser (running status, real-time bytes anywhere, SysEx skipped).
+    Returns [(status, d1, d2)] with 0 for missing data bytes."""
+    out, running, data, sysex = [], 0, [], False
+    for x in stream:
+        if x >= 0xF8:
+            out.append((x, 0, 0))
+        elif x == 0xF0:
+            sysex, running, data = True, 0, []
+        elif x == 0xF7:
+            sysex = False
+        elif x >= 0x80:
+            sysex, running, data = False, x, []
+            n = MIDI_LEN.get(x >> 4, MIDI_SYS_LEN.get(x, 0))
+            if n == 0:
+                out.append((x, 0, 0))
+                running = 0
+        elif sysex or not running:
+            continue
+        else:
+            data.append(x)
+            n = MIDI_LEN.get(running >> 4, MIDI_SYS_LEN.get(running, 0))
+            if len(data) == n:
+                out.append((running, data[0], data[1] if n == 2 else 0))
+                data = []
+                if running >= 0xF0:
+                    running = 0
+    return out
+
+
+# ----------------------------------------------------------------------------- DALI
+def dali_decode(edges, t0, te, tol=0.1):
+    """Manchester frame from bus edges [(cycle, level)] starting with the falling edge at t0
+    (in cycles; te = half-bit in cycles). DALI: a 1 is low then high. Every bit must have its
+    mid-bit edge within tol*te of where it belongs, and no edge may fall anywhere else but on
+    a bit boundary. Returns (bits, errors)."""
+    errs, bits = [], []
+    ed = [(c - t0, v) for c, v in edges if c >= t0]
+    k = 0
+    while True:
+        mid = (2 * k + 1) * te
+        e = [(t, v) for t, v in ed if abs(t - mid) <= tol * te]
+        if not e:
+            break
+        bits.append(e[0][1])                   # level after the mid-bit edge is the bit
+        k += 1
+    for t, v in ed:
+        x = t / te
+        if abs(x - round(x)) > tol:
+            errs.append(("edge off the bit grid", round(x, 2)))
+    return bits, errs
+
+
+class DaliGear(Device):
+    """DALI control gear (IEC 62386-102), the parts this test uses: short address A, direct
+    arc power (YAAAAAA0, level), QUERY CONTROL GEAR PRESENT (0x91, answers 0xFF) and QUERY
+    ACTUAL LEVEL (0xA0, answers the level); broadcast (0xFE/0xFF) too. Decodes forward frames
+    from the bus with the edge timing checks of dali_decode, and answers 10 Te after the end
+    of the frame. Pulls the bus low to send; a 1 is low then high."""
+
+    def __init__(self, pin, te, addr, level=0):
+        self.pin, self.te, self.addr, self.level = pin, te, addr, level
+        self.prev, self.edges, self.t0, self.last = 1, [], None, 0
+        self.frames, self.errors = [], []
+        self.tx = []                               # [(cycle, drive)]
+        self.out, self.busy_until = None, -1
+
+    def observe(self, c, lv):
+        v = b(lv, self.pin)
+        if v != self.prev:
+            if self.t0 is None and v == 0 and c > self.busy_until:
+                self.t0, self.edges = c, []
+            if self.t0 is not None:
+                self.edges.append((c, v))
+            self.last = c
+        self.prev = v
+        if self.t0 is not None and v == 1 and c - self.last > 3 * self.te:
+            self.frame_end(c)
+        while self.tx and self.tx[0][0] <= c + 1:
+            self.out = self.tx.pop(0)[1]
+
+    def frame_end(self, c):
+        bits, errs = dali_decode(self.edges, self.t0, self.te)
+        t_end = self.t0 + 2 * len(bits) * self.te
+        self.t0 = None
+        if len(bits) != 17 or bits[0] != 1:
+            return                                 # our own backward frame, or noise
+        self.errors += errs
+        v = sum(x << (15 - i) for i, x in enumerate(bits[1:]))
+        self.frames.append(v)
+        a, d = v >> 8, v & 0xFF
+        ours = (a >> 1) == self.addr and not a & 0x80 or a in (0xFE, 0xFF)
+        if not ours:
+            return
+        if not a & 1:
+            self.level = d
+            return
+        ans = {0x91: 0xFF, 0xA0: self.level}.get(d)
+        if ans is None:
+            return
+        t = t_end + 10 * self.te
+        bk = [1] + [ans >> (7 - i) & 1 for i in range(8)]
+        for i, x in enumerate(bk):
+            first, second = (0, None) if x else (None, 0)    # pull low = 0, release = None
+            self.tx.append((t + 2 * i * self.te, first))
+            self.tx.append((t + (2 * i + 1) * self.te, second))
+        self.tx.append((t + 18 * self.te, None))
+        self.busy_until = t + 20 * self.te
+
+    def drive(self):
+        return {self.pin: self.out}
+
+
+# ----------------------------------------------------------------------------- DHT22
+class Dht22(Device):
+    """DHT22 / AM2302 from its datasheet: the host's start pulse must be low >= 1 ms; 30 us
+    after it is released the sensor pulls low 80 us, releases 80 us, then sends 40 bits:
+    50 us low, then high 26 us (0) or 70 us (1); then 50 us low and release.
+    humidity in 0.1 %RH, temp in 0.1 C (negative: bit 15 set). bad_checksum sends a wrong one."""
+
+    def __init__(self, pin, humidity, temp, ns=30, bad_checksum=False, stop_after=None):
+        self.pin, self.ns = pin, ns
+        t = (abs(temp) | (0x8000 if temp < 0 else 0)) & 0xFFFF
+        data = [humidity >> 8, humidity & 0xFF, t >> 8, t & 0xFF]
+        data.append((sum(data) + (1 if bad_checksum else 0)) & 0xFF)
+        self.bits = [d >> (7 - i) & 1 for d in data for i in range(8)]
+        if stop_after is not None:
+            self.bits = self.bits[:stop_after]
+        self.prev, self.low_since, self.tx, self.out = 1, None, [], None
+        self.answers = 0
+
+    def us(self, x):
+        return round(x * 1000 / self.ns)
+
+    def observe(self, c, lv):
+        v = b(lv, self.pin)
+        if self.out is None:
+            if v == 0 and self.prev == 1:
+                self.low_since = c
+            elif v == 1 and self.prev == 0 and self.low_since is not None and not self.tx:
+                if c - self.low_since >= self.us(1000):
+                    self.answer(c)
+                self.low_since = None
+        self.prev = v
+        while self.tx and self.tx[0][0] <= c + 1:
+            self.out = self.tx.pop(0)[1]
+
+    def answer(self, c):
+        self.answers += 1
+        t = c + self.us(30)
+        seq = [(0, 80), (None, 80)]
+        for x in self.bits:
+            seq += [(0, 50), (None, 70 if x else 27)]
+        seq += [(0, 50), (None, 0)]
+        for drv, dur in seq:
+            self.tx.append((t, drv))
+            t += self.us(dur)
+
+    def drive(self):
+        return {self.pin: self.out}
+
+
+# ----------------------------------------------------------------------------- HC-SR04
+class HcSr04(Device):
+    """HC-SR04 from its datasheet: a trigger pulse of >= 10 us starts a measurement; the
+    sensor sends its burst (about 200 us here), then holds ECHO high for 58 us per cm of
+    distance (5.8 us per mm). Shorter trigger pulses are ignored. distance None: no object,
+    ECHO stays high 38 ms."""
+
+    def __init__(self, trig, echo, distance_mm, ns=30):
+        self.trig, self.echo, self.ns = trig, echo, ns
+        self.d = distance_mm
+        self.prev, self.rise, self.tx, self.out = 0, None, [], 0
+        self.triggers, self.ignored = 0, 0
+
+    def observe(self, c, lv):
+        v = b(lv, self.trig)
+        if v and not self.prev:
+            self.rise = c
+        if self.prev and not v and self.rise is not None:
+            if (c - self.rise) * self.ns >= 10000 and not self.tx:
+                self.triggers += 1
+                start = c + round(200000 / self.ns)
+                width = 38e6 if self.d is None else self.d * 5800
+                self.tx = [(start, 1), (start + round(width / self.ns), 0)]
+            else:
+                self.ignored += 1
+        self.prev = v
+        while self.tx and self.tx[0][0] <= c + 1:
+            self.out = self.tx.pop(0)[1]
+
+    def drive(self):
+        return {self.echo: self.out}
+
+
+# ----------------------------------------------------------------------------- SDI-12
+class Sdi12Sensor(Device):
+    """SDI-12 sensor (v1.4), the parts this test uses. 1200 baud 7E1, inverted (marking =
+    low). It needs a break (line high >= 12 ms) and >= 8.33 ms of marking before a command,
+    reads characters (parity and stop bit checked) up to '!', and answers commands for its
+    address 9 ms after the command's stop bit, then lets go of the line. Answers:
+    a! -> a, aI! -> identification, aM! -> a0001 (1 value, ready now), aD0! -> a+22.5,
+    ?! -> a. Every answer ends in CR LF. It checks the line reads back what it drives."""
+    IDENT = "14LOOMDEMOTEMP01100"
+
+    def __init__(self, pin, addr="0", cpb=27778):
+        self.pin, self.addr, self.T = pin, addr, cpb
+        self.prev, self.high_since, self.low_since = 0, None, 0
+        self.state, self.buf, self.cmds, self.errors = "wait_break", "", [], []
+        self.start = None
+        self.tx, self.out, self.drv_val = [], None, None
+        self.marking_ok = False
+
+    def answer(self, cmd):
+        a = self.addr
+        table = {a + "!": a, a + "I!": a + self.IDENT, a + "M!": a + "0001",
+                 a + "D0!": a + "+22.5", "?!": a}
+        return table.get(cmd)
+
+    def observe(self, c, lv):
+        v = b(lv, self.pin)
+        if self.drv_val is not None and v != self.drv_val:
+            self.errors.append((c, "line does not read back what the sensor drives"))
+        if v and not self.prev:
+            self.high_since = c
+            if self.state in ("ready", "cmd") and self.start is None:
+                if self.state == "ready" and c - self.low_since < round(8.33e6 / 30):
+                    self.errors.append((c, "marking after break shorter than 8.33 ms"))
+                self.start, self.bits = c, []
+                self.state = "cmd"
+        if not v and self.prev:
+            self.low_since = c
+            if self.high_since is not None and c - self.high_since >= round(12e6 / 30):
+                self.state, self.buf, self.start = "ready", "", None
+        self.prev = v
+        if self.start is not None and self.state == "cmd":
+            k = len(self.bits)
+            if c == self.start + int((k + 0.5) * self.T):
+                self.bits.append(1 - v)                   # inverted: high = 0
+                if len(self.bits) == 10:
+                    self.char(c)
+        while self.tx and self.tx[0][0] <= c + 1:
+            _, self.out = self.tx.pop(0)
+            self.drv_val = self.out
+
+    def char(self, c):
+        bt, self.start = self.bits, None
+        if bt[0] != 0 or bt[9] != 1:
+            self.errors.append((c, "framing"))
+            return
+        ch = sum(x << i for i, x in enumerate(bt[1:8]))
+        if (sum(bt[1:9]) & 1) != 0:
+            self.errors.append((c, "parity"))
+        self.buf += chr(ch)
+        if ch == ord("!"):
+            self.cmds.append(self.buf)
+            ans = self.answer(self.buf)
+            self.buf, self.state = "", "wait_break"
+            if ans is not None:
+                t = c + self.T // 2 + round(9e6 / 30)     # 9 ms after the stop bit ends
+                for chx in ans + "\r\n":
+                    x = ord(chx)
+                    par = bin(x).count("1") & 1
+                    frame = [0] + [x >> i & 1 for i in range(7)] + [par, 1]
+                    for k, bit_ in enumerate(frame):
+                        self.tx.append((t + k * self.T, 1 - bit_))
+                    t += 10 * self.T
+                self.tx.append((t, None))
+
+    def drive(self):
+        return {self.pin: self.out}

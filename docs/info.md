@@ -41,7 +41,14 @@ header comment: CAN 2.0A transmit (`can.s`, `uio[1]`), LIN (`lin.s`, `uo_out[2]`
 (`modbus.s`, TX `uo_out[1]`, driver enable `uo_out[7]`), DMX512 (`dmx512.s`, `uo_out[3]`),
 DShot600 (`dshot.s`, `uo_out[4]`), NEC infrared (`nec.s`, `uo_out[5]`), Wiegand (`wiegand.s`,
 `uio[5]`, `uio[6]`), PS/2 keyboard (`ps2kbd.s`, `uio[3]`, `uio[4]`) and a quadrature encoder
-input (`quadrature.s`, `ui[4]`, `ui[5]`). `test/test.py` shows the whole host sequence, and
+input (`quadrature.s`, `ui[4]`, `ui[5]`). Debug and target modes: SWD host (`swd.s`, SWCLK `uo_out[1]`, SWDIO
+`uio[0]`), JTAG host (`jtag.s`, TCK/TMS/TDI `uo_out[2..4]`, TDO `ui[3]`), I²C target
+(`i2c_target.s`, SCL `uio[6]`, SDA `uio[7]`), SPI target (`spi_target.s`, CS/SCK/MOSI
+`ui[3..5]`, MISO `uo_out[1]`). Buses: SBUS in (`sbus.s`, `ui[6]`), MIDI in/out (`midi.s`,
+`ui[7]`, `uo_out[6]`), DALI (`dali.s`, `uio[2]`), SENT (`sent.s`, `uo_out[7]`), SDI-12
+(`sdi12.s`, `uio[1]`, bus pulled to marking). Sensors and outputs: DHT22 (`dht22.s`, `uio[5]`),
+HC-SR04 (`sr04.s`, TRIG `uo_out[2]`, ECHO `ui[6]`), RC5 and Sony SIRC infrared (`rc5.s`,
+`sirc.s`, `uo_out[5]`), four servos (`servo.s`, `uo_out[1..4]`). `test/test.py` shows the whole host sequence, and
 `host/loom_board.py` does the same from the demo board's RP2350 in MicroPython.
 
 ## External hardware
@@ -50,4 +57,4 @@ Pull-up resistors on the `uio` pins used for I2C (open drain), and on any `uio` 
 idle-high output (SPI CS, UART TX), so it stays high while the chip resets.
 
 Optional: a WS2812 / NeoPixel strip on `uo_out[6]`, a 1-Wire device (e.g. DS18B20) on `uio[4]`
-with a 4.7 kΩ pull-up. CAN, LIN, Modbus (RS-485) and DMX512 need their usual transceiver chip.
+with a 4.7 kΩ pull-up. CAN, LIN, Modbus (RS-485), DMX512, DALI and SDI-12 need their usual transceiver or interface.

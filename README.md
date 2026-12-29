@@ -29,7 +29,7 @@ built for Tiny Tapeout on IHP 130 nm (SG13CMOS5L), 8×4 tiles.
 
 Every example below is a plain assembly program in [`sw/examples/`](sw/examples), checked on the
 cycle-exact model against reference devices, and on the RTL cycle by cycle against the model.
-Sixteen protocols in all, plus a CRC engine and record-and-replay.
+27 protocols in all, I²C and SPI from both sides, plus a CRC engine and record-and-replay.
 
 | Program | What it shows | Size |
 |---|---|---|
@@ -43,28 +43,57 @@ Sixteen protocols in all, plus a CRC engine and record-and-replay.
 
 ### Protocols it was not designed for
 
-Everything in this table was written **after the RTL was frozen and hardened**, using only the
-existing instruction set. None of them needed a change to the chip. Each one is checked by a
-decoder written from the protocol's own specification, in nanoseconds, that sees nothing but the
-pins ([`sw/loom/decoders.py`](sw/loom/decoders.py), [`sw/loom/devices.py`](sw/loom/devices.py)).
+Everything below was written **after the RTL was frozen and hardened**, using only the
+existing instruction set. None of them needed a change to the chip. Each one is checked against
+a device model or decoder written from the protocol's own specification or datasheet, which
+sees nothing but the pins ([`sw/loom/decoders.py`](sw/loom/decoders.py),
+[`sw/loom/devices.py`](sw/loom/devices.py)). The models check the bus as well as answering on
+it: an SWD target flags a host that drives the line in a turnaround, a JTAG chain runs the full
+IEEE 1149.1 TAP state machine, a DALI gear rejects edges off the bit grid.
+
+**Buses and serial links**
 
 | Program | Protocol | How LOOM does it | Size |
 |---|---|---|---|
-| [`ws2812.s`](sw/examples/ws2812.s) | WS2812 / NeoPixel LEDs | each bit is three equal thirds on the line-coding unit, `100` or `110`, so 0.4 / 0.8 µs pulses come out exact | 39 words |
-| [`onewire.s`](sw/examples/onewire.s) | 1-Wire (DS18B20 etc.) | 480 µs reset, 6 / 60 µs write pulses, read sampled 14 µs into the slot, all from the thread timer | 53 words |
 | [`can.s`](sw/examples/can.s) | CAN 2.0A transmit | the line-coding unit's bit stuffing (5 equal bits → complement) runs across words from SOF to CRC; CRC-15 in firmware; ACK slot sampled and reported | 66 words |
 | [`lin.s`](sw/examples/lin.s) | LIN 2.x controller | 13-bit break, sync, protected ID parity and enhanced checksum in firmware | 62 words |
+| [`sent.s`](sw/examples/sent.s) | SENT (SAE J2716) automotive sensor | each nibble is a time between falling edges, exact to the slot; J2716 CRC-4 worked out per frame; pause pulse hides the build time | 93 words |
 | [`modbus.s`](sw/examples/modbus.s) | Modbus RTU over RS-485 | CRC-16/MODBUS in firmware, driver-enable pin wrapped around the frame, 3.5-character silence | 51 words |
+| [`sdi12.s`](sw/examples/sdi12.s) | SDI-12 environmental sensors | break, marking, 7E1 inverted, parity made and checked in firmware; the sensor answers on the same wire | 75 words |
+| [`dali.s`](sw/examples/dali.s) | DALI lighting (IEC 62386) | Manchester both ways on the line-coding unit, open drain; waits for a backward frame in the 7–22 Te window | 32 words |
 | [`dmx512.s`](sw/examples/dmx512.s) | DMX512 stage lighting | 120 µs break, 16 µs mark-after-break, 250 kbit/s slots read from data memory | 37 words |
-| [`dshot.s`](sw/examples/dshot.s) | DShot600 drone ESCs | bits as 7 eighths on the line-coding unit, so the 0.625 / 1.25 µs pulses are exact; 4-bit CRC | 34 words |
-| [`nec.s`](sw/examples/nec.s) | NEC infrared remote | the 38 kHz carrier is made in firmware, with frames and repeat codes | 55 words |
-| [`wiegand.s`](sw/examples/wiegand.s) | Wiegand 26-bit (card readers) | two open-drain lines, 50 µs pulses every 2 ms, both parity bits | 55 words |
-| [`ps2kbd.s`](sw/examples/ps2kbd.s) | PS/2 keyboard (device side) | the keyboard drives the clock: clocked open-drain mode, odd parity, and it waits while the host holds the clock low | 30 words |
-| [`quadrature.s`](sw/examples/quadrature.s) | Quadrature encoder input | Gray-code decoding, position up and down, and a count of steps that came too fast to follow | 28 words |
+| [`midi.s`](sw/examples/midi.s) | MIDI 1.0 in and out | message lengths, running status both ways, real-time bytes inside messages, SysEx skipped | 104 words |
+| [`sbus.s`](sw/examples/sbus.s) | SBUS (RC receivers) | inverted 8E2 at 100 kbaud, frames found by silence, 16 × 11-bit channels unpacked across byte boundaries | 70 words |
+| [`ws2812.s`](sw/examples/ws2812.s) | WS2812 / NeoPixel LEDs | each bit is three equal thirds on the line-coding unit, `100` or `110`, so 0.4 / 0.8 µs pulses come out exact | 39 words |
+| [`onewire.s`](sw/examples/onewire.s) | 1-Wire (DS18B20 etc.) | 480 µs reset, 6 / 60 µs write pulses, read sampled 14 µs into the slot, all from the thread timer | 53 words |
 
-The decoders are tested too: given a frame with a flipped parity bit, a wrong CRC, a bad LIN
-checksum, a too-short DMX break or a driver-enable pin released early, they report the error
-(`test_checkers_reject_bad_frames` and friends in `sw/tests/`).
+**Debug ports, and LOOM as the device**
+
+| Program | Protocol | How LOOM does it | Size |
+|---|---|---|---|
+| [`swd.s`](sw/examples/swd.s) | ARM Serial Wire Debug host | line reset and JTAG-to-SWD switch, request parity, turnarounds, ACK, 32-bit data with parity; reads a Cortex-M's DPIDR and AP IDR | 76 words |
+| [`jtag.s`](sw/examples/jtag.s) | JTAG (IEEE 1149.1) host | walks the TAP states, finds every device in a chain and its IDCODE, shifts any IR and DR | 101 words |
+| [`i2c_target.s`](sw/examples/i2c_target.s) | I²C target (peripheral) | 256 registers with a pointer; START, STOP and data told apart from one sample of both pins; 100 and 400 kHz | 74 words |
+| [`spi_target.s`](sw/examples/spi_target.s) | SPI target (peripheral) | register file, read and write with auto-increment; CS, SCK and MOSI read in one instruction; up to 250 kHz | 42 words |
+| [`ps2kbd.s`](sw/examples/ps2kbd.s) | PS/2 keyboard (device side) | the keyboard drives the clock: clocked open-drain mode, odd parity, and it waits while the host holds the clock low | 30 words |
+
+**Motors, sensors and infrared**
+
+| Program | Protocol | How LOOM does it | Size |
+|---|---|---|---|
+| [`servo.s`](sw/examples/servo.s) | 4 RC servos | the same code on all four threads, each finds its pin from its thread number; pulses exact to 60 ns | 24 words |
+| [`dshot.s`](sw/examples/dshot.s) | DShot600 drone ESCs | bits as 7 eighths on the line-coding unit, so the 0.625 / 1.25 µs pulses are exact; 4-bit CRC | 34 words |
+| [`quadrature.s`](sw/examples/quadrature.s) | Quadrature encoder input | Gray-code decoding, position up and down, and a count of steps that came too fast to follow | 28 words |
+| [`dht22.s`](sw/examples/dht22.s) | DHT22 / AM2302 humidity sensor | times every pulse with the thread timer, checks the checksum, says what went wrong | 64 words |
+| [`sr04.s`](sw/examples/sr04.s) | HC-SR04 ultrasonic ranger | counts the echo in millimetre steps, so the answer comes back in mm | 27 words |
+| [`nec.s`](sw/examples/nec.s) | NEC infrared remote | the 38 kHz carrier is made in firmware, with frames and repeat codes | 55 words |
+| [`rc5.s`](sw/examples/rc5.s) | Philips RC5 infrared | 36 kHz carrier and Manchester timing in firmware; toggle bit and extended commands | 40 words |
+| [`sirc.s`](sw/examples/sirc.s) | Sony SIRC infrared | 40 kHz carrier, pulse-width coded bits | 33 words |
+| [`wiegand.s`](sw/examples/wiegand.s) | Wiegand 26-bit (card readers) | two open-drain lines, 50 µs pulses every 2 ms, both parity bits | 55 words |
+
+The checkers are tested too: given a frame with a flipped parity bit, a wrong CRC, a bad LIN
+checksum, a driver-enable pin released early, an RC5 frame that isn't Manchester, a SENT period
+off the tick grid or an SWD host driving the turnaround, they report it (`sw/tests/`).
 
 **Record and replay** goes one step further: LOOM doesn't need to know the protocol at all.
 `replay.s` records whatever arrives on a pin (with cycle timestamps, into data memory), moves
@@ -72,7 +101,8 @@ it to another pin and plays it back. The tests replay a random waveform with pul
 150,000 cycles long and get every interval back identical, and clone a UART stream three times
 for a receiver that was never told about it.
 
-LIN, Modbus, DMX512 and CAN need their usual transceiver chip between LOOM and the bus.
+CAN, LIN, Modbus, DMX512, DALI and SDI-12 need their usual transceiver or interface between
+LOOM and the bus.
 
 ## How it is verified
 
@@ -81,9 +111,9 @@ output in every cycle, and the chip is tested again on its real pins, before and
 
 | Check | Result |
 |---|---|
-| Model tests against pin-level reference devices and spec decoders | 125 / 125 |
+| Model tests against pin-level reference devices and spec decoders | 171 / 171 |
 | Line-coding unit vs model, constrained random | 1.5 M cycles, 0 mismatches |
-| Whole core vs model (examples + 150 random programs) | 204 runs (≈7.6 M cycles), 0 errors, all 62 instructions covered |
+| Whole core vs model (examples + 150 random programs) | 240 runs (≈14.3 M cycles), 0 errors, all 62 instructions covered |
 | Formal proofs (SymbiYosys, unbounded) | thread isolation and exact bit timing: both proven |
 | Planted bugs caught | 8 / 8 in simulation, 8 / 8 by the proofs |
 | cocotb through the chip's pins | 6 / 6 on RTL and on the gate-level netlist |
@@ -107,11 +137,11 @@ protocol above, including USB low speed (1.5 Mbit/s), DShot600 and CAN at 1 Mbit
 Python 3, `pytest`, Icarus Verilog and cocotb are all you need.
 
 ```
-cd sw && python3 -m pytest -q                    # golden model and examples: 125 passed
+cd sw && python3 -m pytest -q                    # golden model and examples: 171 passed (about 9 minutes)
 python3 -m loom.asm examples/i2c.s -l            # assemble with a listing
 
 cd verif && ./run_lcu_seeds.sh 1 30 50000        # line-coding unit vs model
-./run_core_all.sh 150 5000                       # whole core vs model, ~12 minutes
+./run_core_all.sh 150 5000                       # whole core vs model, ~25 minutes
 
 cd test && make                                  # cocotb through the chip's pins
 
@@ -144,7 +174,7 @@ added more than 8,000 buffers, global routing pushed wires over the SRAM macros 
 them, and the slow corner missed 40 MHz because of the SRAM's access time. Each fix is written
 down in [docs/verification.md](docs/verification.md#getting-it-to-route).
 
-After hardening I kept writing firmware for protocols I had not planned for (the second table
+After hardening I kept writing firmware for protocols I had not planned for (the tables
 above) to check the claim in the first line of this page. None of them needed a change to the
 chip.
 

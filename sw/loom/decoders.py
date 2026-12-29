@@ -359,3 +359,142 @@ def ps2_host(w_clk, w_data):
             codes.append(v)
             bits = []
     return codes, errors
+
+
+# ---------------------------------------------------------------------------- RC5
+def rc5(w, carrier_khz=36.0):
+    """Philips RC5 from an IR LED waveform. Bursts of carrier are found first (edges closer
+    than 2 carrier periods belong to one burst; the carrier period is checked to +-5 %).
+    Then Manchester at 889 us per half bit: a 1 is space then burst. 14 bits, MSB first.
+    Returns [(toggle, address, command 0-127)], errors."""
+    W = w if isinstance(w, Wave) else Wave(w)
+    P = 1000.0 / carrier_khz
+    rises = [t for t, v in W.edges(1)]
+    errors, bursts = [], []
+    for i, t in enumerate(rises):
+        if bursts and t - bursts[-1][1] < 2 * P:
+            per = t - bursts[-1][2]
+            if abs(per - P) > 0.05 * P:
+                errors.append(("carrier period", round(per, 2)))
+            bursts[-1][1], bursts[-1][2] = t + P, t
+        else:
+            bursts.append([t, t + P, t])
+    H = 64 * P / 2                                  # half bit = 32 carrier periods
+
+    def lit(t):
+        return any(s - P / 2 <= t <= e for s, e, _ in bursts)
+    frames, i = [], 0
+    while i < len(bursts):
+        t0 = bursts[i][0] - H                       # first bit is a 1: its burst is the 2nd half
+        bits = []
+        for k in range(14):
+            a, b2 = lit(t0 + (2 * k + 0.5) * H), lit(t0 + (2 * k + 1.5) * H)
+            if a == b2:
+                errors.append(("not Manchester", k))
+                break
+            bits.append(1 if b2 else 0)
+        if len(bits) == 14:
+            v = sum(x << (13 - j) for j, x in enumerate(bits))
+            cmd = v & 0x3F | (0 if v >> 12 & 1 else 0x40)
+            frames.append((v >> 11 & 1, v >> 6 & 0x1F, cmd))
+        end = t0 + 28 * H
+        while i < len(bursts) and bursts[i][0] < end:
+            i += 1
+    return frames, errors
+
+
+# ---------------------------------------------------------------------------- SENT
+SENT_CRC = [0, 13, 7, 10, 14, 3, 9, 4, 1, 12, 6, 11, 15, 2, 8, 5]
+
+
+def sent_crc(nibbles):
+    """SAE J2716 (2010) CRC-4 over the data nibbles: seed 5, table for x^4+x^3+x^2+1, then
+    one extra zero nibble."""
+    c = 5
+    for n in nibbles:
+        c = n ^ SENT_CRC[c]
+    return SENT_CRC[c]
+
+
+def sent(w, tick_us):
+    """SENT frames from falling edges. The sync pulse (56 ticks, nominal tick +-25 %) sets the
+    tick for its frame, as a SENT receiver does; each following period must be a whole number
+    of ticks (within 0.1 tick), 12-27 ticks, with a low pulse of at least 4 ticks.
+    Returns [(status, [6 data nibbles], crc_ok)], errors."""
+    W = w if isinstance(w, Wave) else Wave(w)
+    falls = [t for t, v in W.edges(0)]
+    rises = [t for t, v in W.edges(1)]
+    frames, errors, i = [], [], 0
+    while i + 9 < len(falls):
+        p = falls[i + 1] - falls[i]
+        if not 0.75 * 56 * tick_us <= p <= 1.25 * 56 * tick_us:
+            i += 1
+            continue
+        tick = p / 56
+        nib = []
+        for k in range(1, 9):
+            p = (falls[i + k + 1] - falls[i + k]) / tick
+            n = round(p)
+            if abs(p - n) > 0.1 or not 12 <= n <= 27:
+                errors.append(("period", round(p, 2)))
+            nib.append(n - 12)
+            low = min((r for r in rises if r > falls[i + k]), default=None)
+            if low is None or (low - falls[i + k]) / tick < 4 - 0.1:
+                errors.append(("low pulse", k))
+        frames.append((nib[0], nib[1:7], sent_crc(nib[1:7]) == nib[7]))
+        i += 9
+    return frames, errors
+
+
+# ---------------------------------------------------------------------------- Sony SIRC
+def ir_bursts(w, carrier_khz):
+    """Carrier bursts in an IR LED waveform: [(start_us, end_us)], carrier period errors."""
+    W = w if isinstance(w, Wave) else Wave(w)
+    P = 1000.0 / carrier_khz
+    out, errors, last = [], [], None
+    for t, v in W.edges(1):
+        if out and t - last < 2 * P:
+            if abs(t - last - P) > 0.05 * P:
+                errors.append(("carrier period", round(t - last, 2)))
+            out[-1][1] = t + P / 2
+        else:
+            out.append([t, t + P / 2])
+        last = t
+    return [tuple(x) for x in out], errors
+
+
+def sirc(w):
+    """Sony SIRC, 12-bit: 40 kHz bursts; start 2.4 ms, then 12 bits LSB first (7 command,
+    5 address), each 0.6 ms space + 0.6 ms (0) or 1.2 ms (1) burst. Burst and space lengths
+    are checked to +-15 %. Returns [(address, command)], errors."""
+    bursts, errors = ir_bursts(w, 40.0)
+    near = lambda x, want: abs(x - want) <= 0.15 * want
+    frames, i = [], 0
+    while i < len(bursts):
+        s, e = bursts[i]
+        if not near(e - s, 2400):
+            i += 1
+            continue
+        v, ok = 0, True
+        for k in range(12):
+            if i + 1 + k >= len(bursts):
+                ok = False
+                break
+            s2, e2 = bursts[i + 1 + k]
+            if not near(s2 - bursts[i + k][1], 600):
+                errors.append(("space", k))
+                ok = False
+                break
+            d = e2 - s2
+            if near(d, 1200):
+                v |= 1 << k
+            elif not near(d, 600):
+                errors.append(("burst", k, round(d)))
+                ok = False
+                break
+        if ok:
+            frames.append((v >> 7, v & 0x7F))
+            i += 13
+        else:
+            i += 1
+    return frames, errors
