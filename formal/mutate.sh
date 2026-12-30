@@ -24,7 +24,7 @@ PY
 }
 C=core_isolation.sby; L=lcu_tx_timing.sby
 mutate $C loom_core.v "another thread's halt flag gates execution" \
-  "if (run_r[t] && !halt_r[t]) begin" "if (run_r[t] && !halt_r[t + 2'd1]) begin"
+  "c_halt   <= h_start[ft] ? 1'b0 : halt_r[ft];" "c_halt   <= h_start[ft] ? 1'b0 : halt_r[ft + 2'd1];"
 mutate $C loom_core.v "a thread's pc written in the next thread's slot" \
   "pc[t] <= npc;" "pc[t + 2'd1] <= npc;"
 mutate $C loom_core.v "write-back tagged with the wrong thread" \

@@ -110,6 +110,28 @@ module loom_core (
     loom_sram pmem (.clk(clk), .en(1'b1), .we(h_pw_we), .addr((h_pw_we | h_pr_re) ? h_pw_a : pc[ft2]),
                     .din(h_pw_d), .bm(32'hFFFF_FFFF), .dout(p_q));
     assign h_p_q = p_q;
+    // The executing thread's own state, selected one cycle early from the arrays (for the
+    // thread that executes next cycle) so the execute cycle doesn't start with a 4-way select
+    // driven by the thread counter. Only that thread's own slot and the host write these
+    // arrays, and the thread's own write lands before this select, so the copy always equals
+    // the array entry; host writes in the selecting cycle are applied to the copy too.
+    reg  [8:0]  c_pc, c_link;
+    reg  [15:0] c_timer;
+    reg  [16:0] c_dly;
+    reg         c_run, c_halt, c_issued;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) begin
+            c_pc <= 9'd0; c_link <= 9'd0; c_timer <= 16'd0; c_dly <= 17'd0;
+            c_run <= 1'b0; c_halt <= 1'b0; c_issued <= 1'b0;
+        end else begin
+            c_pc     <= (h_pc_we && h_pc_t == ft) ? h_pc : pc[ft];
+            c_link   <= link[ft];
+            c_timer  <= timer[ft];
+            c_dly    <= dly[ft];
+            c_issued <= issued[ft];
+            c_run    <= h_stop[ft] ? 1'b0 : (h_start[ft] ? 1'b1 : run_r[ft]);
+            c_halt   <= h_start[ft] ? 1'b0 : halt_r[ft];
+        end
     // two read ports: register-form ALU ops (0x10-0x17) never read r[a] (a is their
     // destination), so port A reads rt for them
     wire [2:0]  p_pa = (p_q[31:29] == 3'b010) ? p_q[2:0] : p_q[21:19];
@@ -302,9 +324,9 @@ module loom_core (
 
     always @* begin
         // ---- defaults
-        ex_v = 1'b0; done = 1'b0; npc = pc[t]; n_link = link[t];
-        n_timer = timer[t]; n_dly = dly[t]; extra = 17'd0;
-        n_run = run_r[t]; n_halt = halt_r[t]; n_issued = issued[t];
+        ex_v = 1'b0; done = 1'b0; npc = c_pc; n_link = c_link;
+        n_timer = c_timer; n_dly = c_dly; extra = 17'd0;
+        n_run = c_run; n_halt = c_halt; n_issued = c_issued;
         rw_v = 1'b0; rw_ldm = 1'b0; rw_half = 1'b0; rw_val = 16'd0;
         n_out = out_r; n_oe = oe_r; n_events = events;
         gmask = 36'd0; y = 16'd0; gv = 16'd0; wmask = 17'd0; gsh = 36'd0; gs32 = 32'd0; timeout = 1'b0; cond = 1'b0; qi = 3'd0; maddr = 9'd0;
@@ -320,21 +342,21 @@ module loom_core (
         n_pl_buf = pl_buf; e = 32'd0; pdly = 16'd0; apply = 1'b0;
 
         // ---- Loom.exec_slot()
-        if (run_r[t] && !halt_r[t]) begin
-            if (timer[t] != 16'd0) n_timer = timer[t] - 16'd1;
-            if (dly[t] != 17'd0) begin
-                n_dly = dly[t] - 17'd1;
+        if (c_run && !c_halt) begin
+            if (c_timer != 16'd0) n_timer = c_timer - 16'd1;
+            if (c_dly != 17'd0) begin
+                n_dly = c_dly - 17'd1;
             end else begin
                 ex_v = 1'b1;
-                npc = pc[t] + 9'd1;
+                npc = c_pc + 9'd1;
                 done = 1'b1;
                 // ---- Loom.execute()
                 case (op)
                     HALT: begin n_halt = 1'b1; n_run = 1'b0; end
                     LI:   begin rw_v = 1'b1; rw_val = imm; end
                     JMP:  npc = tgt;
-                    CALL: begin n_link = pc[t] + 9'd1; npc = tgt; end
-                    RET:  npc = link[t];
+                    CALL: begin n_link = c_pc + 9'd1; npc = tgt; end
+                    RET:  npc = c_link;
                     DJNZ: begin
                         rw_v = 1'b1; rw_val = ra - 16'd1;
                         if (ra - 16'd1 != 16'd0) npc = tgt;
@@ -419,14 +441,14 @@ module loom_core (
                                 done = 1'b0;
                                 if (!l_busy) begin l_req[t] = 1'b1; l_req_kind = 2'd1; end
                             end
-                        end else if (issued[t] && !l_busy && l_done_v[t]) begin
+                        end else if (c_issued && !l_busy && l_done_v[t]) begin
                             rw_v = 1'b1; rw_val = l_done_w[t]; l_take_done[t] = 1'b1;
                             n_issued = 1'b0;
                         end else if (timeout) begin
                             l_cancel[t] = 1'b1; n_issued = 1'b0;
                         end else begin
                             done = 1'b0;
-                            if (!issued[t] && !l_busy) begin
+                            if (!c_issued && !l_busy) begin
                                 l_req[t] = 1'b1;
                                 l_req_kind = (op == RX) ? 2'd1 : 2'd2;
                                 l_req_w = (op == TRX) ? rb : 16'd0;
@@ -501,7 +523,7 @@ module loom_core (
                     end
                 endcase
                 if (done) n_dly = {13'd0, dfield} + extra;
-                else npc = pc[t];
+                else npc = c_pc;
             end
         end
 
@@ -570,7 +592,7 @@ module loom_core (
     assign ev_out = events;
     assign dbg_pc = pc[dbg_pc_t];
     assign dbg_ex_t = t;
-    assign dbg_ex_pc = pc[t];
+    assign dbg_ex_pc = c_pc;
     assign dbg_ex_done = done;
 
     // ------------------------------------------------------------------ registers

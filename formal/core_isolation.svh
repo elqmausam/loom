@@ -20,6 +20,12 @@
     always @(*) if (rst_n) assert (ex_v == (run_r[t] && !halt_r[t] && dly[t] == 17'd0));
     assert property (dbg_ex_t == cyc[1:0]);
 
+    // the executing thread's state copy (selected a cycle early) equals its array entries
+    always @(*) if (rst_n) begin
+        assert (c_pc == pc[t] && c_link == link[t] && c_timer == timer[t] && c_dly == dly[t]);
+        assert (c_run == run_r[t] && c_halt == halt_r[t] && c_issued == issued[t]);
+    end
+
     // the write-back register always belongs to the thread of the previous cycle
     always @(*) if (rst_n && wb_v) assert (wb_idx[4:3] == t - 2'd1);
 
