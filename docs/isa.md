@@ -157,7 +157,7 @@ form; `mov rd, rs`; `beq rd, 5, t` becomes `BEQI`; `cfg MODE, 0x1234` becomes `C
 | idx | Name | Contents |
 |---|---|---|
 | 0 | `PINS` | `[4:0]` data out pin, `[9:5]` data in pin, `[14:10]` clock pin, `[15]` ESTART |
-| 1 | `BRD` | clock cycles per bit (minimum 4) |
+| 1 | `BRD` | clock cycles per bit (minimum 2; smaller values become 2) |
 | 2 | `MODE` | see below; writing MODE resets NRZI levels and stuffing counters and cancels any transfer |
 | 3/4 | `POLY_LO` / `POLY_HI` | CRC polynomial (bit k = coefficient of x^k; leading term implied) |
 | 5/6 | `INIT_LO` / `INIT_HI` | CRC initial value; writing `INIT_LO` loads it into the CRC register |
@@ -169,7 +169,7 @@ form; `mov rd, rs`; `beq rd, 5, t` becomes `BEQI`; `cfg MODE, 0x1234` becomes `C
 |---|---|---|
 | 0 | `MSB` | MSB first (else LSB first) |
 | 1 | `CLK` | drive a clock on the clock pin |
-| 2, 3 | `CPOL`, `CPHA` | SPI clock polarity and phase |
+| 2, 3 | `CPOL`, `CPHA` | SPI clock polarity and phase. In an unclocked mode bit 2 is `DIFF`: the clock pin carries the complement of the data pin while the data pin is driven (a differential pair: USB D+/D−, 10BASE-T TD+/TD−), open drain if `ODC` |
 | 5:4 | code | 0 NRZ, 1 `NRZI` (0 = transition), 2 `MANCH` (1 = low→high) |
 | 7:6 | stuff | 0 off (3 reserved, also off), 1 `STUFF_ONES` (insert 0 after K ones: USB), 2 `STUFF_EQUAL` (insert complement after K equal bits: CAN) |
 | 10:8 | K | stuffing run length |
@@ -189,6 +189,11 @@ cycles. With `h = BRD/2` and `q = BRD/4` (rounded down):
 - **Clocked** (SPI, I2C, JTAG): the clock is idle for offsets `[0, h)` and active for
   `[h, BRD)` (CPHA = 0), or the other way round (CPHA = 1). Data changes at offset `q`, a
   quarter bit after the clock edge, which gives hold time. Data is sampled at offset `h`.
+- **Short bits**: unclocked modes work down to `BRD` = 2, where a Manchester half bit is one
+  cycle (10BASE-T at a 20 MHz clock). Clocked modes need `BRD` ≥ 4: below that `q` is 0 and
+  the data changes on the same cycle as the clock edge.
+- **DIFF**: see `MODE` bit 2. Both pins of the pair are released together at the end of the
+  transfer, and the pin registers take over (for example both low: no voltage across the pair).
 - **STRETCH**: at offset `h` the LCU releases the clock and waits until the clock pin reads
   high. Because of the output register and the synchroniser, each bit is at least 3 cycles
   longer than `BRD`.

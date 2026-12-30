@@ -1,11 +1,13 @@
 // Formal properties of loom_lcu: exact bit timing on transmit.  Included at the end of
 // loom_lcu when FORMAL_LCU_TX is defined (formal/lcu_tx_timing.sby); ignored otherwise.
 //
-// Claim, proven for every bit period BRD (4..65535), every length n (1..16), every data word,
+// Claim, proven for every bit period BRD (2..65535), every length n (1..16), every data word,
 // MSB or LSB first, inverted or not, open drain or not, and any configuration written before:
 // a TX issued in cycle e puts bit k of the word on the data pin for exactly the cycles
 //   e + 2 + k*BRD  ..  e + 2 + (k+1)*BRD - 1,
-// then releases the pin, and drives nothing at any other time.
+// then releases the pin, and drives nothing at any other time. With DIFF set, the clock pin
+// carries the complement for exactly the same cycles (a differential pair), and otherwise
+// the clock pin is never driven.
 // (Unclocked NRZ without bit stuffing; the timing of the other modes is checked against the
 // golden model in simulation.)
 
@@ -18,7 +20,7 @@
     reg [15:0] f_brd = 16'd4, f_mode = 16'd0, f_pins = 16'd0;
     always @(posedge clk) if (rst_n && cfg_we) case (cfg_idx)
         3'd0: f_pins <= cfg_d;
-        3'd1: f_brd <= (cfg_d < 16'd4) ? 16'd4 : cfg_d;
+        3'd1: f_brd <= (cfg_d < 16'd2) ? 16'd2 : cfg_d;
         3'd2: f_mode <= cfg_d;
         default: ;
     endcase
@@ -57,11 +59,12 @@
     // ---- the claim
     always @(*) if (rst_n) begin
         assert (ov_dv == f_act);
-        assert (!ov_cv);
+        assert (ov_cv == (f_act && f_mode[2] && f_pins[14:10] < 5'd20));
         if (f_act) begin
             assert (ov_dpin == f_pins[4:0]);
             assert (ov_dlvl == (f_bit(f_bi) ^ f_mode[15]));
             assert (ov_dod == f_mode[12]);
+            if (ov_cv) assert (ov_cpin == f_pins[14:10] && ov_clvl == !ov_dlvl && ov_cod == f_mode[13]);
         end
     end
 
@@ -75,10 +78,10 @@
         // the monitor's copy of the configuration equals the unit's, one cycle ahead
         if (!d_cfg_we || d_cfg_idx > 3'd2) assert (brd == f_brd && mode == f_mode && pins == f_pins);
         else if (d_cfg_idx == 3'd0) assert (f_pins == d_cfg_d && brd == f_brd && mode == f_mode);
-        else if (d_cfg_idx == 3'd1) assert (f_brd == ((d_cfg_d < 16'd4) ? 16'd4 : d_cfg_d)
+        else if (d_cfg_idx == 3'd1) assert (f_brd == ((d_cfg_d < 16'd2) ? 16'd2 : d_cfg_d)
                                             && mode == f_mode && pins == f_pins);
         else assert (f_mode == d_cfg_d && brd == f_brd && pins == f_pins);
-        assert (brd >= 16'd4 && f_brd >= 16'd4);
+        assert (brd >= 16'd2 && f_brd >= 16'd2);
         if (f_s1 || f_act) assert (f_mode[1] == 1'b0 && f_mode[5:4] == 2'd0
                                    && (f_mode[7:6] == 2'd0 || f_mode[7:6] == 2'd3)
                                    && f_pins[4:0] < 5'd20);

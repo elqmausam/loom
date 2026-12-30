@@ -7,13 +7,13 @@ each check would have caught. Every number here can be reproduced with the comma
 
 | Level | Check | Result |
 |---|---|---|
-| Specification | Cycle-exact Python golden model, 209 tests against reference devices and specification decoders that only watch pins (32 of them through sigrok) | 209 / 209 pass |
-| Independent decoders | sigrok's protocol decoders (libsigrokdecode, written by other people) on the model's pin recordings, every protocol they cover; for receivers, LOOM's result vs what sigrok reads off the same wire | 32 / 32 agree; found 2 LOOM bugs (fixed) and 2 sigrok bugs |
+| Specification | Cycle-exact Python golden model, 225 tests against reference devices and specification decoders that only watch pins (33 of them through sigrok or Wireshark) | 225 / 225 pass |
+| Independent decoders | sigrok's protocol decoders (libsigrokdecode, written by other people) on the model's pin recordings, every protocol they cover; for receivers, LOOM's result vs what sigrok reads off the same wire; Wireshark (tshark) for 10BASE-T frames | 33 / 33 agree; found 2 LOOM bugs (fixed) and 2 sigrok bugs |
 | Flexibility | 4 protocols drawn at random from sigrok's library after the freeze, then written in firmware | 4 / 4 work, confirmed by sigrok |
 | Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
-| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 261 runs (≈15.0 M cycles), 0 errors |
+| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 265 runs (≈15.8 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
-| Formal proofs | Thread isolation (core) and exact transmit bit timing (LCU), SymbiYosys k-induction, unbounded | both proven; 8 / 8 planted bugs break a proof |
+| Formal proofs | Thread isolation (core) and exact transmit bit timing (LCU), SymbiYosys k-induction, unbounded | both proven; 10 / 10 planted bugs break a proof |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
 | Test strength | Automatic RTL mutation: operators, constants, conditions, against the lockstep runs | 207 / 250 killed (82.8 %); the 43 survivors classified, none hides a bug in a path that is used |
 | Chip top level | cocotb drives the real Tiny Tapeout pins through the SPI host port | 6 / 6 pass on RTL |
@@ -34,14 +34,17 @@ The reference devices in `sw/loom/devices.py` (UART monitor and driver, SPI targ
 with clock stretching, a logic recorder) see nothing but pin levels, cycle by cycle, like a real
 peripheral or a logic analyser. A wrong line-coding unit cannot pass by agreeing with itself.
 
-What the 209 tests cover:
+What the 225 tests cover:
 
 - **Instruction set** (`test_isa.py`): every instruction's result, flags and timing, including
   the barrel rule that a thread runs exactly once every 4 cycles.
 - **Line coding** (`test_linecode.py`, `test_isa.py`): NRZI with USB bit stuffing against a
   reference encoder, a USB receiver locked to a transmitter with a clock error, Manchester and
   CAN-style stuffing loopbacks; CRC-5 (USB), CRC-8, CRC-16 (XMODEM, CCITT-FALSE) and CRC-32
-  against published check values; receive timeout; cancel by a MODE write.
+  against published check values; receive timeout; cancel by a MODE write; bit periods of 2
+  and 3 cycles (NRZ, and Manchester with a one-cycle half bit); `DIFF` pairs in NRZ, Manchester,
+  inverted and NRZI-with-stuffing modes, complementary on every cycle and released together.
+- **10BASE-T** (`test_eth10.py`): see section 7b.
 - **Protocols** (`test_uart.py`, `test_spi.py`, `test_i2c.py`): the example programs against the
   reference devices: UART at every byte value, exact bit timing, tolerance to baud error and
   framing errors; SPI in all four modes; I²C writes and reads with and without clock stretching,
@@ -97,7 +100,7 @@ What the 209 tests cover:
   recorded signal; the exact replay timing rule.
 
 ```
-cd sw && python3 -m pytest -q        # 209 passed, about 20 minutes (sigrok-cli for 32 of them)
+cd sw && python3 -m pytest -q        # 225 passed, about 20 minutes (sigrok-cli for 32 of them, tshark and scapy for 7)
 ```
 
 Writing the model first also found design problems early, while they were cheap to fix:
@@ -168,7 +171,7 @@ Scenarios:
   host traffic, 150 seeds, 5,000 cycles each.
 
 ```
-cd verif && ./run_core_all.sh 150 5000        # 261 runs, 0 failing, about 40 minutes
+cd verif && ./run_core_all.sh 150 5000        # 265 runs, 0 failing, about 40 minutes
 ```
 
 ### Coverage
@@ -218,11 +221,12 @@ k-induction, unbounded):
   chooses to use.
 - **Exact bit timing** (`lcu_tx_timing.sby`). A TX issued in cycle e drives bit k of the
   word for exactly cycles e+2+k·BRD to e+2+(k+1)·BRD−1, then releases the pin, for every BRD
-  from 4 to 65,535, every length from 1 to 16, every data word, MSB or LSB first, inverted
-  or not, open drain or not.
+  from 2 to 65,535, every length from 1 to 16, every data word, MSB or LSB first, inverted
+  or not, open drain or not. With `DIFF` the clock pin carries the complement for exactly the
+  same cycles; without it the clock pin is never driven.
 
-Each proof also has a `cover` run showing it is not vacuous. `formal/mutate.sh` plants 8 bugs
-(4 in the core, 4 in the LCU), and each one makes a proof fail with a counterexample.
+Each proof also has a `cover` run showing it is not vacuous. `formal/mutate.sh` plants 10 bugs
+(4 in the core, 6 in the LCU), and each one makes a proof fail with a counterexample.
 
 ```
 cd formal && sby -f core_isolation.sby && sby -f lcu_tx_timing.sby && ./mutate.sh
@@ -383,6 +387,35 @@ PDI from the XMEGA manual and AVR1612), by sigrok, and on the RTL against the mo
 used DALI's line polarity; the Tridonic specification (V2.0) says DSI idles low, has an uncoded
 start bit and sends a 1 as high-then-low.
 
+## 7b. Changes to the RTL after v1.6
+
+Four changes, each checked by everything above (lockstep runs, the line-coding unit seeds, both
+proofs, the planted bugs and cocotb) before it went in:
+
+| Change | Why | Behaviour at the pins |
+|---|---|---|
+| Instruction fetch two cycles ahead of execute, and the two source registers read with it | takes the program SRAM's clock-to-data time (6.8 ns at the slow corner) and the register-file read out of the execute cycle, which was the slowest path | unchanged: a thread's pc is final one cycle after its slot and its registers two cycles after, both before the next fetch, because no thread runs again for 4 cycles |
+| One copy of the registered thread-to-LCU command per LCU (was one copy for all four), each loaded only when its LCU is addressed | the shared register driving all four LCUs across the chip was the slowest path in the 25 ns build (synthesis had merged a first attempt, four identical copies, back into one) | unchanged: an LCU reads these registers only in the cycle after it is addressed |
+| `BRD` minimum 2 cycles (was 4) | a 10BASE-T half bit is 50 ns, one cycle at 20 MHz | new bit periods 2 and 3; nothing else |
+| `DIFF`: in an unclocked mode, `MODE` bit 2 makes the clock pin carry the complement of the data pin | differential pairs (10BASE-T TD+/TD−); two threads can't make a pair, as each acts one cycle after the other | the clock pin was never driven in unclocked modes before |
+
+The first two change no behaviour, so the model did not change for them and every earlier
+result still applies to them directly. For the last two the model changed with the RTL, the
+timing proof was widened (every BRD from 2, and the second pin of the pair: driven exactly when
+the data pin is, at the opposite level, and never without `DIFF`), two planted bugs were added
+for the new pin, and the random generators now choose bit periods of 1 to 3 cycles and set
+bit 2 in unclocked modes. The mutation score in section 3b was measured on v1.6 and has not been
+run again.
+
+`eth10_tx.s` uses both new features. It is checked by `tests/test_eth10.py` and
+`oracles.check_all`: a 10BASE-T decoder written from IEEE 802.3 clause 14 (it reads only the
+voltage across the pair: link pulses of 100 ns every 8–24 ms, Manchester cells, preamble and
+start delimiter, TP_IDL of 2.5–4.5 bit times from the last rising edge), the FCS with
+`zlib.crc32`, and the frames by Wireshark's dissectors through `tshark`, which report the FCS,
+IPv4 and UDP checksums good (and report a frame with one FCS bit flipped as bad). On the RTL
+it runs as `eth10` (three seeds, 20 and 40 MHz) and `eth10idle` (link pulses, 700,000 cycles)
+in `run_core_all.sh`.
+
 ## 8. What is not verified yet
 
 - **Formal proofs beyond the two above.** Receive, clocked modes, line codes other than NRZ,
@@ -391,6 +424,9 @@ start bit and sends a 1 as high-then-low.
   cycle-exact comparison, because the model has no SPI port.
 - **The demo-board script's pin layer.** `host/loom_board.py`'s command encodings are tested
   against the RTL, but its bit-banging and `ttboard` calls need a real board.
+- **10BASE-T on a real cable.** `eth10_tx.s` is checked against the standard's signal
+  description and by Wireshark on decoded frames, not yet sent to a real network card. It
+  transmits only.
 - **Real buses for the firmware protocols.** Every protocol added after the freeze is checked
   against specification decoders and device models, not against real transceivers, ESCs,
   receivers, sensors, a Cortex-M or a PC's keyboard port. CAN is transmit only, with one simulated receiver (no

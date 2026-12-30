@@ -230,7 +230,7 @@ module loom_lcu #(
         if (d_cfg_we) begin
             case (d_cfg_idx)
                 3'd0: n_pins = d_cfg_d;
-                3'd1: n_brd = (d_cfg_d < 16'd4) ? 16'd4 : d_cfg_d;
+                3'd1: n_brd = (d_cfg_d < 16'd2) ? 16'd2 : d_cfg_d;
                 3'd2: begin
                     n_mode = d_cfg_d;
                     n_tx_level = 1'b1; n_rx_level = 1'b1; n_tx_run = 4'd0; n_tx_last = 1'b1;
@@ -333,6 +333,10 @@ module loom_lcu #(
                     else sym = n_prev0;
                 end else begin
                     sym = (n_off < h) ? n_cur0 : n_cur1;
+                end
+                // DIFF (CPOL in an unclocked mode): the clock pin carries the complement
+                if (sym_v && !clocked && n_mode[2] && ck < 5'd20) begin
+                    n_ov_cv = 1'b1; n_ov_cpin = ck; n_ov_clvl = ~(sym ^ inv); n_ov_cod = n_mode[13];
                 end
                 if (sym_v && dout < 5'd20) begin
                     n_ov_dv = 1'b1; n_ov_dpin = dout; n_ov_dlvl = sym ^ inv; n_ov_dod = n_mode[12];

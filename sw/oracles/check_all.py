@@ -464,6 +464,21 @@ def _():
     return want + ["device errors: []"], got + [f"device errors: {dev.errors}"]
 
 
+# --------------------------------------------------------------------------- 10BASE-T
+@case("10BASE-T at 20 MHz: three UDP frames; Wireshark checks FCS, IPv4 and UDP checksums", "Wireshark (tshark)")
+def _():
+    import shutil
+    from oracles.eth import udp_frame, decode_10baset, check_with_tshark, run_eth10
+    if not shutil.which("tshark"):
+        raise RuntimeError("tshark not installed (apt install tshark)")
+    frames = [udp_frame(b"LOOM says hello over 10BASE-T"), udp_frame(bytes(range(200))),
+              udp_frame(b"odd length" * 3 + b"!")]
+    rec = run_eth10(2, frames)
+    got = decode_10baset(rec.changes, 2, 20)["frames"]
+    same = [g["frame"] for g in got] == frames
+    return ["udp"] * 3 + ["bytes as sent"], check_with_tshark(got) + ["bytes as sent" if same else "bytes differ"]
+
+
 def main(argv):
     if not sr.available():
         print("sigrok-cli not found (apt install sigrok-cli)")
@@ -479,10 +494,10 @@ def main(argv):
         fails += not ok
         rows.append((name, dec, "pass" if ok else "FAIL", note))
         print(f"{'pass' if ok else 'FAIL'}  {name}  [{dec}]  {note}")
-    print(f"{len(rows) - fails} / {len(rows)} agree with sigrok")
+    print(f"{len(rows) - fails} / {len(rows)} agree with the independent decoders")
     if "--md" in argv:
         with open(argv[argv.index("--md") + 1], "w") as f:
-            f.write("| Check | sigrok decoder | Result |\n|---|---|---|\n")
+            f.write("| Check | Independent decoder | Result |\n|---|---|---|\n")
             for name, dec, res, note in rows:
                 f.write(f"| {name} | `{dec}` | {res}{' ' + note if note else ''} |\n")
             f.write(f"\n{len(rows) - fails} of {len(rows)} agree.\n")

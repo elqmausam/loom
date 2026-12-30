@@ -16,7 +16,7 @@ from collections import deque
 from . import isa
 from .isa import (NT, PMEM, DMEM, NPINS, NQ, QDEPTH, HDEPTH, SYNC, HOSTQ,
                   M_MSB, M_CLK, M_CPOL, M_CPHA, M_CODE_SHIFT, M_STUFF_SHIFT, M_K_SHIFT,
-                  M_CRC, M_ODD, M_ODC, M_STRETCH, M_INV,
+                  M_CRC, M_ODD, M_ODC, M_STRETCH, M_INV, M_DIFF,
                   CODE_NRZ, CODE_NRZI, CODE_MAN, STUFF_OFF, STUFF_ONES, STUFF_EQUAL)
 
 M16 = 0xFFFF
@@ -89,7 +89,7 @@ class LCU:
         if idx == isa.CFG_PINS:
             self.pins = v
         elif idx == isa.CFG_BRD:
-            self.brd = max(4, v)
+            self.brd = max(2, v)
         elif idx == isa.CFG_MODE:
             self.mode = v
             self.reset_line_state()
@@ -289,6 +289,9 @@ class LCU:
             else:
                 sym = self.cur_sym[0] if off < h else self.cur_sym[1]
             if sym is not None:
+                if not clocked and self.m(M_DIFF):
+                    # differential pair: the clock pin carries the complement (USB D-, TD-)
+                    ov[self.ck] = self.drive(sym ^ inv ^ 1, self.m(M_ODC))
                 ov[self.dout] = self.drive(sym ^ inv, self.m(M_ODD))
 
         sample_at = h + q if self.code == CODE_MAN else h

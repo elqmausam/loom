@@ -110,9 +110,11 @@ This is what lets firmware describe a protocol and hardware keep up with it.
 - **Clock stretching:** in open-drain clocked mode the LCU waits for the clock to actually go
   high, so I2C targets can stretch it.
 
-10BASE-T needs 20 MHz half-bits, which would need a clock of at least 60 MHz. The hardened chip is
-rated for 33.3 MHz at the slow corner, so Ethernet is out of reach on this tapeout; the Manchester
-line code and CRC-32 remain useful for slower protocols.
+10BASE-T needs 50 ns half bits. Up to v1.6 the shortest bit was 4 cycles, so a 10 Mbit/s
+Manchester bit needed exactly 40 MHz. v1.7 lowers the minimum to 2 cycles and adds `DIFF`
+(the clock pin carries the complement of the data pin), so a 20 MHz clock gives a one-cycle
+half bit on a proper differential pair: `eth10_tx.s` sends 10BASE-T frames at 20 MHz on any
+chip, or at 40 MHz. Receive is not done.
 
 ## 7. Capture and replay
 

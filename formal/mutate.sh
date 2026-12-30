@@ -39,6 +39,10 @@ mutate $L loom_lcu.v "last bit dropped" \
   "end else if (n_txi >= n_n && !due(stuffm, K, n_tx_run)) begin" \
   "end else if (n_txi + 5'd1 >= n_n && !due(stuffm, K, n_tx_run)) begin"
 mutate $L loom_lcu.v "BRD clamp wrong (minimum 3)" \
-  "3'd1: n_brd = (d_cfg_d < 16'd4) ? 16'd4 : d_cfg_d;" "3'd1: n_brd = (d_cfg_d < 16'd3) ? 16'd3 : d_cfg_d;"
+  "3'd1: n_brd = (d_cfg_d < 16'd2) ? 16'd2 : d_cfg_d;" "3'd1: n_brd = (d_cfg_d < 16'd3) ? 16'd3 : d_cfg_d;"
+mutate $L loom_lcu.v "differential pin not inverted" \
+  "n_ov_clvl = ~(sym ^ inv);" "n_ov_clvl = (sym ^ inv);"
+mutate $L loom_lcu.v "differential pin also driven without DIFF" \
+  "if (sym_v && !clocked && n_mode[2] && ck < 5'd20) begin" "if (sym_v && !clocked && ck < 5'd20) begin"
 rm -rf mut
 echo "$pass of $total planted bugs caught"

@@ -58,8 +58,10 @@ replies. PIO's count is only the PIO side; the CPU work is in the last column.
   ARM core next to it is free for the rest.
 - **PIO is much faster.** A state machine runs an instruction every cycle at the system clock;
   a LOOM thread runs one every 4 cycles at 33.3 MHz, about 15 times slower. Pico-PIO-USB does
-  USB full speed (12 Mbit/s); LOOM's shortest bit is 120 ns (8.3 Mbit/s), so LOOM can only do
-  USB low speed (1.5 Mbit/s). The PIO quadrature decoder also follows far faster edges than
+  USB full speed (12 Mbit/s); LOOM's shortest bit is 2 cycles (60 ns at 33.3 MHz), but a
+  12 Mbit/s bit is 83.3 ns, which at 33.3 MHz is not a whole number of cycles, so LOOM does
+  USB low speed (1.5 Mbit/s) and leaves full speed to a 48 MHz clock that the slow corner may
+  not reach. The PIO quadrature decoder also follows far faster edges than
   LOOM's polling loop, which is tested to edges 1.5 µs apart.
 - **The PIO versions do more in places.** can2040 receives, arbitrates and acknowledges;
   LOOM's CAN example only transmits and checks for an ACK. Pico-PIO-USB is a full USB stack;

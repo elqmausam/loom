@@ -4,7 +4,7 @@
 
 SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc, ws2812, onewire, replay,
 nec, wiegand, dshot, dmx512, lin, modbus, can, ps2kbd, quadrature, swd, jtag, i2c_target,
-spi_target, sbus, midi, dali, sent, rc5, sirc, sdi12, dht22, sr04, servo, dsi, i2s, sdcard,
+spi_target, sbus, midi, dali, sent, rc5, sirc, sdi12, dht22, sr04, servo, dsi, i2s, eth10, eth10idle, sdcard,
 avr_pdi, usbdrift, events, replay1, capture) or 'random' (random programs, random pin activity, random host traffic).
 
 Files written to OUTDIR:
@@ -296,6 +296,13 @@ def scenario(name, rnd):
         for i in range(6):
             DMEM_INIT[0x100 + i] = rnd.randrange(1 << 32)
         return prog, [], {0: [rnd.choice([16, 32]), 6, 2]}
+    if name in ("eth10", "eth10idle"):
+        prog = assemble(os.path.join(EX, "eth10_tx.s"))
+        for i in range(48):
+            DMEM_INIT[0x100 + i] = rnd.randrange(1 << 32)
+        if name == "eth10idle":                 # link pulses only
+            return prog, [], {0: [2]}
+        return prog, [], {0: [rnd.choice([2, 4]), rnd.randrange(60, 190), rnd.randrange(60, 120)]}
     if name == "sdcard":
         prog = assemble(os.path.join(EX, "sdcard.s"))
         seq = [0x8000, 0, 0, 0, 8 | 1 << 8, 0, 0x1AA, 55 | 1 << 8, 0, 0, 41 | 3 << 8, 0x4030, 0,

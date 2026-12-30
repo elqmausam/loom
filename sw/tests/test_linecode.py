@@ -196,3 +196,86 @@ def test_line_code_loopback(name, mode, idle, first, aux):
     h.send(0, cpb, *data)
     h.run_until_out(1, len(data), cpb * 14 * len(data))
     assert h.got[1] == data
+
+
+# ------------------------------------------------------------------ short bits and differential pairs
+FAST = """
+    cfgi  BRD, {brd}
+    cfgi  PINS, pins(16, 0, 17)
+    cfgi  MODE, {mode}
+    pset  16, 0
+    pset  17, 0
+    pull  r1, HOST
+    tx    r1, 8
+w:  gets  r2, STATUS
+    bbs   r2, 3, w
+    halt
+"""
+
+
+def fast_run(brd, mode, word):
+    rec = Recorder([16, 17])
+    m = load(FAST.format(brd=brd, mode=mode), devices=[rec])
+    h = Host(m)
+    h.send(0, word)
+    h.run(400)
+    return rec
+
+
+def level_at(rec, c, i=0):
+    v = rec.changes[0][1][i]
+    for cc, vv in rec.changes:
+        if cc > c:
+            break
+        v = vv[i]
+    return v
+
+
+@pytest.mark.parametrize("brd", [1, 2, 3])
+def test_short_bits_nrz(brd):
+    """BRD goes down to 2 (smaller values are raised to 2): 1 bit = BRD cycles exactly."""
+    want_brd = max(brd, 2)
+    word = 0b10110010
+    rec = fast_run(brd, 0, word)
+    t0 = rec.edges()[0][0]                       # bit 1 (LSB first: bit 0 is 0, bit 1 is 1)
+    t0 -= want_brd
+    got = [level_at(rec, t0 + k * want_brd + want_brd // 2) for k in range(8)]
+    assert got == [word >> k & 1 for k in range(8)]
+    # every edge sits on a multiple of BRD from the start
+    assert all((c - t0) % want_brd == 0 for c, _ in rec.edges())
+
+
+def test_manchester_half_bit_of_one_cycle():
+    """10BASE-T at a 20 MHz clock: BRD 2 is a 50 ns half bit, and Manchester changes level
+    in the middle of every bit (1 = low then high)."""
+    word = 0x5A
+    rec = fast_run(2, "MANCH", word)
+    t0 = rec.edges()[0][0]          # bit 0 of 0x5A is 0 (high, then low): the pin rises at the start
+    assert level_at(rec, t0) == 1
+    halves = [level_at(rec, t0 + i) for i in range(16)]
+    want = []
+    for k in range(8):
+        b = word >> k & 1
+        want += [b ^ 1, b]
+    assert halves == want
+
+
+@pytest.mark.parametrize("mode", ["DIFF", "DIFF | MANCH", "DIFF | INV", "DIFF | NRZI | STUFF_ONES | (6 << KSHIFT)"])
+def test_differential_pair(mode):
+    """DIFF in an unclocked mode drives the clock pin with the complement of the data pin for
+    exactly as long as the data pin is driven, then lets both go back to the pin registers."""
+    rec = fast_run(3, mode, 0xC3)
+    driven = [(c, v) for c, v in rec.changes if c > rec.changes[0][0]]
+    assert driven, "nothing was sent"
+    first, last = driven[0][0], rec.changes[-1][0]
+    for c in range(first, last):
+        a, b = level_at(rec, c, 0), level_at(rec, c, 1)
+        assert a != b, f"cycle {c}: pins {a}{b} are not complementary"
+    assert rec.changes[-1][1] == (0, 0)          # released: both back to the registers (0, 0)
+
+
+def test_no_diff_in_clocked_mode():
+    """In a clocked mode the same bit is CPOL and the clock pin carries the clock."""
+    rec = fast_run(4, "CLK | CPOL", 0xFF)
+    clk = [v for c, v in rec.edges(1)]
+    assert len(clk) >= 14                       # 8 clock pulses, not a copy of the data
