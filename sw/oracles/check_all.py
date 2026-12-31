@@ -464,6 +464,34 @@ def _():
     return want + ["device errors: []"], got + [f"device errors: {dev.errors}"]
 
 
+# --------------------------------------------------------------------------- USB
+def _usb(low, brd, mhz):
+    from oracles.usb import run_usb_tx
+    pk = [(0xC3, bytes([0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00]), True), (0xD2, b"", False),
+          (0x4B, bytes(range(0xF0, 0x100)) + b"\xff" * 7, True), (0x69, bytes([0x81, 0x58]), False),
+          (0xC3, b"", True)]
+    rec = run_usb_tx(brd, low, pk)
+    sig = "low-speed" if low else "full-speed"
+    got = [l for l in sr.decode(rec, ["dp", "dm"], ["usb_signalling:dp=dp:dm=dm:signalling=" + sig,
+                                                     "usb_packet"], "usb_packet", clock_mhz=mhz)
+           if l.startswith(("DATA", "ACK", "IN ")) or "ERROR" in l]
+    ev = sr.decode(rec, ["dp", "dm"], ["usb_signalling:dp=dp:dm=dm:signalling=" + sig],
+                   "usb_signalling=sop:eop:error", clock_mhz=mhz)
+    want = ["DATA0 [ 80 06 00 01 00 00 40 00 ]", "ACK",
+            "DATA1 [ " + " ".join("%02X" % b for b in pk[2][1]) + " ]", "IN ADDR 1 EP 1", "DATA0 [ ]"]
+    return want + ["SOP", "EOP"] * 5, got + ev
+
+
+@case("USB full speed (36 MHz): SETUP data, ACK, stuffed DATA1, IN token, zero-length DATA0", "usb_signalling, usb_packet")
+def _():
+    return _usb(0, 3, 36.0)
+
+
+@case("USB low speed (36 MHz): the same five packets", "usb_signalling, usb_packet")
+def _():
+    return _usb(1, 24, 36.0)
+
+
 # --------------------------------------------------------------------------- 10BASE-T
 @case("10BASE-T at 20 MHz: three UDP frames; Wireshark checks FCS, IPv4 and UDP checksums", "Wireshark (tshark)")
 def _():

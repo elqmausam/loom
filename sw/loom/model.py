@@ -194,13 +194,16 @@ class LCU:
         self.active = True
         self.kind = kind                      # 'tx', 'rx', 'trx'
         self.tx_bits = self.word_bits(w, n) if kind != "rx" else []
+        if kind == "eop":                     # USB end of packet: SE0, SE0, J (see finish)
+            self.tx_bits = [0, 0, 1]
+            self.tx_level, self.tx_run, self.tx_last = 1, 0, 1   # the line is idle (J) after it
         self.n = n
         self.rx_word = 0
         self.rx_count = 0
         self.off = 0
         self.first = True
         self.contig = self.just_ended
-        self.wait_edge = bool(self.pins >> 15 & 1) and kind != "tx" and not noedge
+        self.wait_edge = bool(self.pins >> 15 & 1) and kind not in ("tx", "eop") and not noedge
         self.estart_xfer = self.wait_edge
         self.dp_prev = None
         self.edge_prev = None
@@ -212,6 +215,11 @@ class LCU:
         if self.kind == "rx":
             self.cur_sym = None
             self.cur_data = None
+            return
+        if self.kind == "eop":
+            b = self.tx_bits.pop(0)
+            self.cur_data = b
+            self.cur_sym = (b, b)                 # 0 = SE0 (both pins low), 1 = J
             return
         if self.stuff_due_tx():
             b = 0 if self.stuff == STUFF_ONES else self.tx_last ^ 1
@@ -288,7 +296,10 @@ class LCU:
                     sym = self.prev_sym[0]
             else:
                 sym = self.cur_sym[0] if off < h else self.cur_sym[1]
-            if sym is not None:
+            if sym is not None and self.kind == "eop" and sym == 0:
+                ov[self.ck] = self.drive(0, self.m(M_ODC))       # SE0: both pins low
+                ov[self.dout] = self.drive(0, self.m(M_ODD))
+            elif sym is not None:
                 if not clocked and self.m(M_DIFF):
                     # differential pair: the clock pin carries the complement (USB D-, TD-)
                     ov[self.ck] = self.drive(sym ^ inv ^ 1, self.m(M_ODC))
@@ -298,7 +309,7 @@ class LCU:
         advance = True
         if off == h and clocked and self.m(M_STRETCH) and not bit(sync_level, self.ck):
             advance = False                        # a target is stretching the clock
-        if advance and off == sample_at and self.kind != "tx":
+        if advance and off == sample_at and self.kind not in ("tx", "eop"):
             self.sample(bit(sync_level, self.din) ^ inv)
             if (self.kind == "rx" and self.estart_xfer and not self.seamless
                     and self.rx_count >= self.n and not self.rx_stuff_due()):
@@ -320,6 +331,12 @@ class LCU:
         self.active = False
         self.just_ended = True
         if self.kind == "tx":
+            # EOP (CPHA in an unclocked DIFF mode): when the last queued word ends, the pair
+            # goes on with a USB end of packet: two bit times of SE0, then one of J
+            if self.m(M_DIFF) and self.m(M_CPHA) and not self.m(M_CLK) and self.hold is None:
+                self.hold = ("eop", 0, 3)
+            return
+        if self.kind == "eop":
             return
         if self.kind == "rx" and self.rxcont:
             if self.rx_buf is None:

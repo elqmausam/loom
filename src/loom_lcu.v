@@ -49,7 +49,7 @@ module loom_lcu #(
     output reg         overrun,
     output reg         rxcont
 );
-    localparam TX = 2'd0, RX = 2'd1, TRX = 2'd2;
+    localparam TX = 2'd0, RX = 2'd1, TRX = 2'd2, EOPK = 2'd3;   // EOPK: USB end of packet
 
     // ---------------------------------------------------------------- thread actions
     // Config writes, requests and cancels reach the unit one cycle after the instruction
@@ -169,6 +169,10 @@ module loom_lcu #(
         n_cur_is_stuff = 1'b0; \
         if (n_kind == RX) begin \
             n_cur_v = 1'b0; \
+        end else if (n_kind == EOPK) begin \
+            b = n_txw[n_txi[3:0]]; \
+            n_txi = n_txi + 5'd1; \
+            n_cur_v = 1'b1; n_cur0 = b; n_cur1 = b;   /* 0 = SE0, 1 = J */ \
         end else begin \
             if (due(stuffm, K, n_tx_run)) begin \
                 b = (stuffm == 2'd1) ? 1'b0 : ~n_tx_last; \
@@ -206,8 +210,12 @@ module loom_lcu #(
             else n_overrun = 1'b1; \
             n_hold_v = 1'b1; n_hold_kind = RX; n_hold_w = 16'd0; n_hold_n = n_n; \
             n_hold_noedge = n_seamless; \
-        end else if (n_kind != TX) begin \
+        end else if (n_kind == RX || n_kind == TRX) begin \
             n_done_word = n_rx_word; n_done_v = 1'b1; \
+        end else if (n_kind == TX && n_mode[2] && n_mode[3] && !clocked && !n_hold_v) begin \
+            /* EOP: the pair goes on with SE0, SE0, J after the last queued word */ \
+            n_hold_v = 1'b1; n_hold_kind = EOPK; n_hold_w = 16'd4; n_hold_n = 5'd3; \
+            n_hold_noedge = 1'b0; \
         end
 
     always @* begin
@@ -275,7 +283,8 @@ module loom_lcu #(
             n_rx_word = 16'd0; n_rx_count = 5'd0; n_off = 16'd0;
             n_first = 1'b1;
             n_contig = n_just_ended;
-            n_wait_edge = n_pins[15] && (n_hold_kind != TX) && !n_hold_noedge;
+            n_wait_edge = n_pins[15] && (n_hold_kind == RX || n_hold_kind == TRX) && !n_hold_noedge;
+            if (n_hold_kind == EOPK) begin n_tx_level = 1'b1; n_tx_run = 4'd0; n_tx_last = 1'b1; end
             n_estart_xfer = n_wait_edge;
             n_dp_v = 1'b0; n_edge_v = 1'b0;
             `NEXT_BIT
@@ -336,10 +345,12 @@ module loom_lcu #(
                 end
                 // DIFF (CPOL in an unclocked mode): the clock pin carries the complement
                 if (sym_v && !clocked && n_mode[2] && ck < 5'd20) begin
-                    n_ov_cv = 1'b1; n_ov_cpin = ck; n_ov_clvl = ~(sym ^ inv); n_ov_cod = n_mode[13];
+                    n_ov_cv = 1'b1; n_ov_cpin = ck; n_ov_cod = n_mode[13];
+                    n_ov_clvl = (n_kind == EOPK && !sym) ? 1'b0 : ~(sym ^ inv);
                 end
                 if (sym_v && dout < 5'd20) begin
-                    n_ov_dv = 1'b1; n_ov_dpin = dout; n_ov_dlvl = sym ^ inv; n_ov_dod = n_mode[12];
+                    n_ov_dv = 1'b1; n_ov_dpin = dout; n_ov_dod = n_mode[12];
+                    n_ov_dlvl = (n_kind == EOPK && !sym) ? 1'b0 : sym ^ inv;   // SE0: both low
                 end
             end
 
@@ -347,7 +358,7 @@ module loom_lcu #(
             if (n_off == h && clocked && n_mode[14] && !pin_level(sync, ck)) advance = 1'b0;
 
             // sampling
-            if (advance && n_off == sample_at && n_kind != TX) begin
+            if (advance && n_off == sample_at && (n_kind == RX || n_kind == TRX)) begin
                 lvl = pin_level(sync, din) ^ inv;
                 if (n_kind == TRX) begin
                     if (!n_cur_is_stuff) begin

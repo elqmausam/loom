@@ -29,7 +29,7 @@ built for Tiny Tapeout on IHP 130 nm (SG13CMOS5L), 8×4 tiles.
 
 Every example below is a plain assembly program in [`sw/examples/`](sw/examples), checked on the
 cycle-exact model against reference devices, and on the RTL cycle by cycle against the model.
-32 protocols in all (4 of them drawn at random, see below), I²C and SPI from both sides, plus a
+33 protocols in all (4 of them drawn at random, see below), I²C and SPI from both sides, plus a
 CRC engine and record-and-replay. Every protocol that sigrok has a decoder for is also checked
 by that decoder, which this project did not write.
 
@@ -39,6 +39,7 @@ by that decoder, which this project did not write.
 | [`spi.s`](sw/examples/spi.s) | SPI controller, any mode, MSB first | 21 words |
 | [`i2c.s`](sw/examples/i2c.s) | I²C controller, open drain, clock stretching, NACK and repeated start | 60 words |
 | [`usb_phy.s`](sw/examples/usb_phy.s) | USB low-speed line coding: NRZI + bit stuffing, receiver that stays locked across bytes | 16 words |
+| [`usb_tx.s`](sw/examples/usb_tx.s) | USB full speed (12 Mbit/s, at 36 or 48 MHz) and low speed packets on a real D+/D− pair: SYNC, PID, payload, CRC16 from a second thread's CRC unit, end of packet | 81 words |
 | [`crc.s`](sw/examples/crc.s) | Any CRC up to 32 bits, polynomial and width chosen by the host | 25 words |
 | [`bridge.s`](sw/examples/bridge.s) | **Four protocols at once:** UART in → SPI out and I²C out, plus an exact heartbeat | 59 words |
 | [`replay.s`](sw/examples/replay.s) | **Record and replay:** record any signal on one pin, play it back on another as often as asked, exact to the clock cycle | 45 words |
@@ -146,6 +147,23 @@ Both are in the formal timing proof, which now covers every bit period from 2 cy
 second pin of the pair, and the planted-bug check gained two bugs for the new pin. Receive is
 not done.
 
+### USB full speed and low speed
+
+The same pair drives USB. [`usb_tx.s`](sw/examples/usb_tx.s) sends SYNC, PID, payload and CRC16
+on D+/D− with NRZI and bit stuffing done by the line-coding unit; a second thread runs the payload
+through its own CRC unit first. USB also needs an end of packet, two bit times with both lines
+low and then one of J, and getting that exact from software was not possible: the bit stuffing
+makes the end of a packet data dependent. So the line-coding unit got one more small mode,
+`EOP`, which appends it in hardware and is in the timing proof as well (every bit period:
+exactly two bit times of SE0, one of J, then the pins are let go).
+
+Full speed (12 Mbit/s) needs 3 cycles per bit at 36 MHz or 4 at 48 MHz; low speed works at any
+clock. sigrok's `usb_signalling` and `usb_packet` decoders read every packet back with good
+CRC5 and CRC16 and no errors, including 30 random DATA packets full of stuffed bits, and the
+SE0 length is checked against the USB 2.0 limits (full speed 160–175 ns, low speed
+1.25–1.5 µs) ([sw/tests/test_usb_tx.py](sw/tests/test_usb_tx.py)). Transmit only: receive with
+end-of-packet detection is not done.
+
 **Record and replay** goes one step further: LOOM doesn't need to know the protocol at all.
 `replay.s` records whatever arrives on a pin (with cycle timestamps, into data memory), moves
 it to another pin and plays it back. The tests replay a random waveform with pulses from 1 to
@@ -161,7 +179,7 @@ A decoder I wrote and a program I wrote can share the same misreading of a speci
 So every protocol that [sigrok](https://sigrok.org)'s decoder library covers is also run
 through that decoder: the model's pin recordings become a VCD file and `sigrok-cli` decodes it
 ([sw/oracles/](sw/oracles)). For receivers, LOOM's own result is compared with what sigrok read
-off the same wire. **32 of 32 agree**, and Wireshark checks the 10BASE-T frames, in CI too ([oracles workflow](.github/workflows/oracles.yaml)).
+off the same wire. **34 of 34 agree**, and Wireshark checks the 10BASE-T frames, in CI too ([oracles workflow](.github/workflows/oracles.yaml)).
 
 It was worth it. sigrok found two real bugs that my own tests had missed:
 
@@ -189,13 +207,13 @@ output in every cycle, and the chip is tested again on its real pins, before and
 
 | Check | Result |
 |---|---|
-| Model tests against pin-level reference devices and spec decoders | 225 / 225 |
-| Independent decoders (sigrok, and Wireshark for 10BASE-T), every protocol they cover | 33 / 33 agree |
+| Model tests against pin-level reference devices and spec decoders | 237 / 237 |
+| Independent decoders (sigrok, and Wireshark for 10BASE-T), every protocol they cover | 35 / 35 agree |
 | Protocols drawn at random, then written in firmware | 4 / 4 work, all 4 confirmed by sigrok |
 | Line-coding unit vs model, constrained random | 1.5 M cycles, 0 mismatches |
-| Whole core vs model (examples + 150 random programs) | 265 runs (≈15.8 M cycles), 0 errors, all 62 instructions covered |
+| Whole core vs model (examples + 150 random programs) | 268 runs (≈15.9 M cycles), 0 errors, all 62 instructions covered |
 | Formal proofs (SymbiYosys, unbounded) | thread isolation and exact bit timing: both proven |
-| Planted bugs caught | 8 / 8 in simulation, 10 / 10 by the proofs |
+| Planted bugs caught | 8 / 8 in simulation, 12 / 12 by the proofs |
 | Mutation testing of the RTL (250 random one-token changes) | 207 / 250 killed; every survivor classified ([verif/mutants.md](verif/mutants.md)) |
 | cocotb through the chip's pins | 6 / 6 on RTL and on the gate-level netlist |
 | Layout | 0 DRC violations, LVS match, Tiny Tapeout precheck pass |
@@ -218,7 +236,7 @@ protocol above, including USB low speed (1.5 Mbit/s), DShot600 and CAN at 1 Mbit
 Python 3, `pytest`, Icarus Verilog and cocotb are all you need.
 
 ```
-cd sw && python3 -m pytest -q                    # golden model, examples and sigrok checks: 225 passed (about 20 minutes)
+cd sw && python3 -m pytest -q                    # golden model, examples and sigrok checks: 237 passed (about 20 minutes)
 python3 -m loom.asm examples/i2c.s -l            # assemble with a listing
 
 cd verif && ./run_lcu_seeds.sh 1 30 50000        # line-coding unit vs model

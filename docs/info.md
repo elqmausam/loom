@@ -51,7 +51,8 @@ HC-SR04 (`sr04.s`, TRIG `uo_out[2]`, ECHO `ui[6]`), RC5 and Sony SIRC infrared (
 `sirc.s`, `uo_out[5]`), four servos (`servo.s`, `uo_out[1..4]`). From the held-out draw: DSI (`dsi.s`, `uio[2]`), I²S
 (`i2s.s`, SCK/WS/SD `uo_out[2..4]`), SD card in SD mode (`sdcard.s`, CLK `uo_out[2]`, CMD
 `uio[0]`), AVR PDI (`avr_pdi.s`, PDI_CLK `uo_out[2]`, PDI_DATA `uio[0]`). 10BASE-T transmit
-(`eth10_tx.s`, TD+ `uo_out[4]`, TD− `uo_out[5]`, clock 20 or 40 MHz). `test/test.py` shows the whole host sequence, and
+(`eth10_tx.s`, TD+ `uo_out[4]`, TD− `uo_out[5]`, clock 20 or 40 MHz). USB transmit (`usb_tx.s`,
+D+ `uio[0]`, D− `uio[1]`; full speed at 36 or 48 MHz, low speed at any clock). `test/test.py` shows the whole host sequence, and
 `host/loom_board.py` does the same from the demo board's RP2350 in MicroPython.
 
 ## External hardware
