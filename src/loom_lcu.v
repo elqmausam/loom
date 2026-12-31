@@ -17,6 +17,7 @@ module loom_lcu #(
     // thread side, same cycle as the instruction
     input  wire        cfg_we,
     input  wire [2:0]  cfg_idx,
+    input  wire [7:0]  cfg_sel,      // REG_IN = 0 only: registered one-hot cfg_we << cfg_idx
     input  wire [15:0] cfg_d,
     input  wire        req,          // start or queue a transfer
     input  wire [1:0]  req_kind,
@@ -54,26 +55,31 @@ module loom_lcu #(
     // Config writes, requests and cancels reach the unit one cycle after the instruction
     // (a register here keeps instruction decode and this unit in separate cycles).
     // Taking a received word stays immediate.
+    // d_sel: which setting is written this cycle, one-hot. Decoded before the register (in the
+    // core when REG_IN = 0), so the slowest path through this unit doesn't start with it.
     reg        d_cfg_we, d_req, d_cancel;
     reg [2:0]  d_cfg_idx;
+    reg [7:0]  d_sel;
+    wire       _unused_cfg = &{1'b0, d_cfg_we, d_cfg_idx};   // kept for the formal harness
     reg [15:0] d_cfg_d, d_req_w;
     reg [1:0]  d_req_kind;
     reg [4:0]  d_req_n;
     generate if (REG_IN) begin : regin
         always @(posedge clk or negedge rst_n) begin
             if (!rst_n) begin
-                d_cfg_we <= 1'b0; d_req <= 1'b0; d_cancel <= 1'b0;
+                d_cfg_we <= 1'b0; d_req <= 1'b0; d_cancel <= 1'b0; d_sel <= 8'd0;
                 d_cfg_idx <= 3'd0; d_cfg_d <= 16'd0; d_req_w <= 16'd0; d_req_kind <= 2'd0;
                 d_req_n <= 5'd0;
             end else begin
                 d_cfg_we <= cfg_we; d_cfg_idx <= cfg_idx; d_cfg_d <= cfg_d;
+                d_sel <= cfg_we ? (8'd1 << cfg_idx) : 8'd0;
                 d_req <= req; d_req_kind <= req_kind; d_req_w <= req_w; d_req_n <= req_n;
                 d_cancel <= cancel;
             end
         end
     end else begin : nreg
         always @* begin
-            d_cfg_we = cfg_we; d_cfg_idx = cfg_idx; d_cfg_d = cfg_d;
+            d_cfg_we = cfg_we; d_cfg_idx = cfg_idx; d_cfg_d = cfg_d; d_sel = cfg_sel;
             d_req = req; d_req_kind = req_kind; d_req_w = req_w; d_req_n = req_n;
             d_cancel = cancel;
         end
@@ -227,28 +233,22 @@ module loom_lcu #(
         crc_go = 1'b0; crc_in = 1'b0; n_cmask = 32'd0; n_ctop = 32'd0;
 
         // ---- thread actions (LCU.write_cfg, request, take) -------------------------
-        if (d_cfg_we) begin
-            case (d_cfg_idx)
-                3'd0: n_pins = d_cfg_d;
-                3'd1: n_brd = (d_cfg_d < 16'd2) ? 16'd2 : d_cfg_d;
-                3'd2: begin
-                    n_mode = d_cfg_d;
-                    n_tx_level = 1'b1; n_rx_level = 1'b1; n_tx_run = 4'd0; n_tx_last = 1'b1;
-                    n_rx_run = 4'd0; n_rx_last = 1'b1; n_stuff_err = 1'b0;
-                    n_active = 1'b0; n_hold_v = 1'b0; n_just_ended = 1'b0;   // abort
-                end
-                3'd3: n_poly[15:0] = d_cfg_d;
-                3'd4: n_poly[31:16] = d_cfg_d;
-                3'd5: begin
-                    n_crc = {n_init_hi, d_cfg_d} & mask_of(n_crcw);
-                end
-                3'd6: n_init_hi = d_cfg_d;
-                default: begin
-                    n_crcw = (d_cfg_d[5:0] == 6'd0) ? 6'd1 : (d_cfg_d[5:0] > 6'd32) ? 6'd32 : d_cfg_d[5:0];
-                    n_rxcont = d_cfg_d[8]; n_seamless = d_cfg_d[9]; n_resync = d_cfg_d[10];
-                    n_buf_v = 1'b0; n_overrun = 1'b0;
-                end
-            endcase
+        if (d_sel[0]) n_pins = d_cfg_d;
+        if (d_sel[1]) n_brd = (d_cfg_d < 16'd2) ? 16'd2 : d_cfg_d;
+        if (d_sel[2]) begin
+            n_mode = d_cfg_d;
+            n_tx_level = 1'b1; n_rx_level = 1'b1; n_tx_run = 4'd0; n_tx_last = 1'b1;
+            n_rx_run = 4'd0; n_rx_last = 1'b1; n_stuff_err = 1'b0;
+            n_active = 1'b0; n_hold_v = 1'b0; n_just_ended = 1'b0;   // abort
+        end
+        if (d_sel[3]) n_poly[15:0] = d_cfg_d;
+        if (d_sel[4]) n_poly[31:16] = d_cfg_d;
+        if (d_sel[5]) n_crc = {n_init_hi, d_cfg_d} & mask_of(n_crcw);
+        if (d_sel[6]) n_init_hi = d_cfg_d;
+        if (d_sel[7]) begin
+            n_crcw = (d_cfg_d[5:0] == 6'd0) ? 6'd1 : (d_cfg_d[5:0] > 6'd32) ? 6'd32 : d_cfg_d[5:0];
+            n_rxcont = d_cfg_d[8]; n_seamless = d_cfg_d[9]; n_resync = d_cfg_d[10];
+            n_buf_v = 1'b0; n_overrun = 1'b0;
         end
         if (d_cancel) begin n_active = 1'b0; n_hold_v = 1'b0; n_just_ended = 1'b0; end
         if (take_done) n_done_v = 1'b0;

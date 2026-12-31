@@ -202,20 +202,22 @@ module loom_core (
         wire dv, dlvl, dod, cv, clvl, cod;
         wire [4:0] dpin, cpin;
         reg [2:0]  a_cfg_idx;
+        reg [7:0]  a_cfg_sel;              // which setting is written next cycle, one-hot
         reg [15:0] a_cfg_d, a_req_w;
         reg [1:0]  a_req_kind;
         reg [4:0]  a_req_n;
         always @(posedge clk or negedge rst_n)
             if (!rst_n) begin
-                a_cfg_idx <= 3'd0; a_cfg_d <= 16'd0; a_req_w <= 16'd0; a_req_kind <= 2'd0; a_req_n <= 5'd0;
+                a_cfg_idx <= 3'd0; a_cfg_sel <= 8'd0; a_cfg_d <= 16'd0; a_req_w <= 16'd0; a_req_kind <= 2'd0; a_req_n <= 5'd0;
             end else begin
                 // loaded only when this LCU is addressed: the LCU reads them only then, and
                 // the different enables stop synthesis from merging the four copies into one
+                a_cfg_sel <= l_cfg_we[gi] ? (8'd1 << l_cfg_idx) : 8'd0;
                 if (l_cfg_we[gi]) begin a_cfg_idx <= l_cfg_idx; a_cfg_d <= l_cfg_d; end
                 if (l_req[gi]) begin a_req_w <= l_req_w; a_req_kind <= l_req_kind; a_req_n <= l_req_n; end
             end
         loom_lcu #(.REG_IN(0)) u (.clk(clk), .rst_n(rst_n),
-            .cfg_we(a_cfg_we[gi]), .cfg_idx(a_cfg_idx), .cfg_d(a_cfg_d),
+            .cfg_we(a_cfg_we[gi]), .cfg_idx(a_cfg_idx), .cfg_sel(a_cfg_sel), .cfg_d(a_cfg_d),
             .req(a_req[gi]), .req_kind(a_req_kind), .req_w(a_req_w), .req_n(a_req_n),
             .take_done(l_take_done[gi]), .take_buf(l_take_buf[gi]), .cancel(a_cancel[gi]),
             .sync(s), .ov_dv(dv), .ov_dpin(dpin), .ov_dlvl(dlvl), .ov_dod(dod),
