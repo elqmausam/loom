@@ -17,7 +17,7 @@ built for Tiny Tapeout on IHP 130 nm (SG13CMOS5L), 8×4 tiles.
 | | |
 |---|---|
 | Threads | 4, round-robin, one instruction each every 4 cycles, no stalls between threads |
-| Clock | 33.3 MHz, met after layout at the slowest corner; about 56 MHz at the typical corner (see below) |
+| Clock | 36.4 MHz (27.5 ns), met after layout at the slowest corner; about 67 MHz at the typical corner (see below) |
 | Per thread | 8 × 16-bit registers, timer, delay, link register, line-coding unit |
 | Line coding | NRZ, NRZI, Manchester; clocked modes 0–3; differential pairs; open drain with clock stretching; USB/CAN bit stuffing; CRC/LFSR of any polynomial up to 32 bits |
 | Memory | 512 × 32 program SRAM, 512 × 32 data/capture SRAM (IHP macros) |
@@ -29,7 +29,7 @@ built for Tiny Tapeout on IHP 130 nm (SG13CMOS5L), 8×4 tiles.
 
 Every example below is a plain assembly program in [`sw/examples/`](sw/examples), checked on the
 cycle-exact model against reference devices, and on the RTL cycle by cycle against the model.
-33 protocols in all (4 of them drawn at random, see below), I²C and SPI from both sides, plus a
+40 protocols in all (4 of them drawn at random, see below), I²C and SPI from both sides, plus a
 CRC engine and record-and-replay. Every protocol that sigrok has a decoder for is also checked
 by that decoder, which this project did not write.
 
@@ -121,6 +121,25 @@ The checkers are tested too: given a frame with a flipped parity bit, a wrong CR
 checksum, a driver-enable pin released early, an RC5 frame that isn't Manchester, a SENT period
 off the tick grid or an SWD host driving the turnaround, they report it (`sw/tests/`).
 
+### Seven more, chosen for what a tester would plug in
+
+Added in v1.7, each read back by sigrok's own decoder: [`tests/test_protocols5.py`](sw/tests/test_protocols5.py).
+
+| Program | Protocol | How LOOM does it | Size | sigrok |
+|---|---|---|---|---|
+| [`nes.s`](sw/examples/nes.s) | NES / SNES gamepad | latch pulse, 8 clocks, buttons shifted in on the line-coding unit | 22 words | `nes_gamepad` agrees |
+| [`tdm.s`](sw/examples/tdm.s) | TDM8 audio (8 × 16-bit slots) | one continuous bit stream from a table; the frame sync is on exactly one clock edge per frame, placed by the timer | 84 words | `tdm_audio` agrees |
+| [`mdio.s`](sw/examples/mdio.s) | MDIO (Ethernet PHY management, clause 22) | preamble, header, turnaround handed to the PHY on a bidirectional pin; reads and writes | 29 words | `mdio` agrees |
+| [`microwire.s`](sw/examples/microwire.s) | Microwire 93C46 EEPROM | READ, EWEN / WRITE / EWDS, then waits for the ready bit on DO with a timeout | 44 words | `eeprom93xx` agrees |
+| [`cec.s`](sw/examples/cec.s) | HDMI-CEC | one open-drain wire, 2.4 ms bits, the follower's ACK read back in each bit's safe sample point | 60 words | `cec` agrees |
+| [`rc6.s`](sw/examples/rc6.s) | Philips RC-6 infrared (mode 0) | 36 kHz carrier, leader, double-width toggle bit, Manchester at 444 µs | 55 words | `ir_rc6` agrees |
+| [`usb_pd.s`](sw/examples/usb_pd.s) | USB Power Delivery (BMC on CC) | 4b5b from a table, BMC on the line-coding unit, CRC-32 from a second thread, SOP and EOP; sends Source_Capabilities and Request | 148 words | `usb_power_delivery` agrees, CRC and EOP checked |
+
+Three of these needed the decoder's own limits written down rather than a change to LOOM:
+sigrok's RC-6 decoder can't close a frame whose last bit is 1, its 93xx decoder assumes the host
+samples on falling edges (LOOM gives one extra clock and the decoder notes it), and its CEC
+decoder closes a message when the next one starts.
+
 ### 10BASE-T Ethernet, and the one chip change it needed
 
 [`eth10_tx.s`](sw/examples/eth10_tx.s) sends real 10 Mbit/s Ethernet frames on two pins (TD+ and
@@ -207,11 +226,12 @@ output in every cycle, and the chip is tested again on its real pins, before and
 
 | Check | Result |
 |---|---|
-| Model tests against pin-level reference devices and spec decoders | 237 / 237 |
-| Independent decoders (sigrok, and Wireshark for 10BASE-T), every protocol they cover | 35 / 35 agree |
+| Model tests against pin-level reference devices and spec decoders | 261 / 261 |
+| Independent decoders (sigrok, and Wireshark for 10BASE-T), every protocol they cover | 42 / 42 agree |
 | Protocols drawn at random, then written in firmware | 4 / 4 work, all 4 confirmed by sigrok |
 | Line-coding unit vs model, constrained random | 1.5 M cycles, 0 mismatches |
-| Whole core vs model (examples + 150 random programs) | 268 runs (≈15.9 M cycles), 0 errors, all 62 instructions covered |
+| Whole core vs model (examples + 150 random programs) | 285 runs (≈21 M cycles), 0 errors, all 62 instructions covered |
+| Second simulator: the RTL in Hardcaml (OCaml) vs the same model | 48 runs (1.18 M cycles), 0 errors |
 | Formal proofs (SymbiYosys, unbounded) | thread isolation and exact bit timing: both proven |
 | Planted bugs caught | 8 / 8 in simulation, 12 / 12 by the proofs |
 | Mutation testing of the RTL (250 random one-token changes) | 207 / 250 killed; every survivor classified ([verif/mutants.md](verif/mutants.md)) |
@@ -222,25 +242,31 @@ Details, including how the layout was made to route: [docs/verification.md](docs
 
 ### About the clock number
 
-33.3 MHz is the speed LOOM is **guaranteed** to meet: the slowest corner (1.08 V, 125 °C), after
-layout, with +1.6 ns to spare. The same timing run gives +12.3 ns of slack at the typical corner
-(1.2 V, 25 °C), so a typical chip should run at about 56 MHz. I quote the slow-corner number
-because a protocol chip that is only right on a good day is not much use. The limit is the
-program SRAM macro (6.8 ns from clock to data at the slow corner), not the logic.
+36.4 MHz (a 27.5 ns clock) is the speed LOOM is **guaranteed** to meet: the slowest corner
+(1.08 V, 125 °C), after layout, with +3.8 ns to spare and hold met at every corner. The same run
+gives +12.7 ns of slack at the typical corner (1.2 V, 25 °C), so a typical chip should run at
+about 67 MHz. I quote the slow-corner number because a protocol chip that is only right on a
+good day is not much use. v1.6 was built for 33.3 MHz; v1.7 moved the program SRAM off the
+critical path (instructions are fetched two cycles ahead), and the worst path is now inside a
+line-coding unit (its settings register to its CRC register).
 
-At 33.3 MHz one bit time can be set in 30 ns steps from 120 ns up, which is enough for every
-protocol above, including USB low speed (1.5 Mbit/s), DShot600 and CAN at 1 Mbit/s.
+36.4 MHz covers USB full speed at 36 MHz (3 cycles per bit) and 10BASE-T at 20 MHz on every
+chip. 25 ns was tried too: setup passed at the slow corner, but four hold paths at the fast
+corner missed by 25 ps, so 27.5 ns is the build target. The example programs and tests use a
+33.3 MHz reference clock (`info.yaml`), where one bit time can be set in 30 ns steps from 60 ns
+up.
 
 ## Run it yourself
 
 Python 3, `pytest`, Icarus Verilog and cocotb are all you need.
 
 ```
-cd sw && python3 -m pytest -q                    # golden model, examples and sigrok checks: 237 passed (about 20 minutes)
+cd sw && python3 -m pytest -q                    # golden model, examples and sigrok checks: 261 passed (about 20 minutes)
 python3 -m loom.asm examples/i2c.s -l            # assemble with a listing
 
 cd verif && ./run_lcu_seeds.sh 1 30 50000        # line-coding unit vs model
-./run_core_all.sh 150 5000                       # whole core vs model, ~40 minutes
+./run_core_all.sh 150 5000                       # whole core vs model, ~50 minutes
+cd hardcaml && ./run.sh                          # the same RTL in Hardcaml (needs OCaml, see its README)
 
 cd test && make                                  # cocotb through the chip's pins
 
@@ -297,8 +323,8 @@ That found two bugs my own tests had missed, and two in sigrok.
 src/      Verilog: tt_um_loom (top), loom_host (SPI), loom_core, loom_lcu, loom_sram
 sw/       golden model, assembler, reference devices, examples, tests
 host/     MicroPython driver for the demo board
-verif/    RTL-vs-model benches, coverage, regression scripts
-formal/   SymbiYosys proofs: thread isolation, exact bit timing
+verif/    RTL-vs-model benches, coverage, regression scripts; hardcaml/: the RTL in Hardcaml (OCaml)
+formal/   SymbiYosys proofs: thread isolation, exact bit timing; equiv/: netlist vs RTL (in progress)
 test/     cocotb tests through the Tiny Tapeout pins (RTL and gate level)
 docs/     architecture, ISA, verification, datasheet
 synth/    area and timing reports

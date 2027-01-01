@@ -19,12 +19,12 @@ play them back exactly.
 Programs (512 x 32-bit words) are loaded over an SPI host port. Threads talk to the host and to
 each other through small FIFOs. See `docs/architecture.md` and `docs/isa.md` in the repository
 for the architecture and the full instruction set; `sw/` holds the assembler, the cycle-exact
-Python model and example programs (UART, SPI, I2C, USB-style line coding, CRC, four protocols at
-once).
+Python model and 40 example protocols (UART, SPI, I2C, USB full and low speed, 10BASE-T Ethernet,
+CAN, MDIO, HDMI-CEC, USB Power Delivery and more, plus four protocols at once).
 
 ## How to test
 
-Clock the design at up to 33.3 MHz (the build target) and drive the host SPI port (mode 0, SCK up
+Clock the design at up to 36.4 MHz (the build target; the examples use 33.3 MHz) and drive the host SPI port (mode 0, SCK up
 to clk/10) from the demo board's RP2350:
 
 1. `01 00 00 <words>`: write the program, assembled with `python3 -m loom.asm prog.s --json p.json`.

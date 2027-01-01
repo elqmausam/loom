@@ -80,10 +80,12 @@ module loom_core (
         if (!rst_n) cyc <= 32'd0; else cyc <= cyc + 32'd1;
 
     // ------------------------------------------------------------------ input synchroniser
-    reg [19:0] s1, s2;
+    // stored complemented so that they reset to 0 (see loom_lcu.v, brd_x)
+    reg [19:0] s1_n, s2_n;
+    wire [19:0] s1 = ~s1_n, s2 = ~s2_n;
     always @(posedge clk or negedge rst_n)
-        if (!rst_n) begin s1 <= 20'hFFFFF; s2 <= 20'hFFFFF; end
-        else begin s1 <= pin_in; s2 <= s1; end
+        if (!rst_n) begin s1_n <= 20'd0; s2_n <= 20'd0; end
+        else begin s1_n <= ~pin_in; s2_n <= s1_n; end
     wire [19:0] s = s2;                       // = pin levels of cycle c-2
 
     // ------------------------------------------------------------------ thread state

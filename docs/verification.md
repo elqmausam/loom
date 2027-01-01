@@ -7,11 +7,12 @@ each check would have caught. Every number here can be reproduced with the comma
 
 | Level | Check | Result |
 |---|---|---|
-| Specification | Cycle-exact Python golden model, 237 tests against reference devices and specification decoders that only watch pins (35 of them through sigrok or Wireshark) | 237 / 237 pass |
-| Independent decoders | sigrok's protocol decoders (libsigrokdecode, written by other people) on the model's pin recordings, every protocol they cover; for receivers, LOOM's result vs what sigrok reads off the same wire; Wireshark (tshark) for 10BASE-T frames | 35 / 35 agree; found 2 LOOM bugs (fixed) and 2 sigrok bugs |
+| Specification | Cycle-exact Python golden model, 261 tests against reference devices and specification decoders that only watch pins (42 of them through sigrok or Wireshark) | 261 / 261 pass |
+| Independent decoders | sigrok's protocol decoders (libsigrokdecode, written by other people) on the model's pin recordings, every protocol they cover; for receivers, LOOM's result vs what sigrok reads off the same wire; Wireshark (tshark) for 10BASE-T frames | 42 / 42 agree; found 2 LOOM bugs (fixed) and 2 sigrok bugs |
 | Flexibility | 4 protocols drawn at random from sigrok's library after the freeze, then written in firmware | 4 / 4 work, confirmed by sigrok |
 | Line-coding unit | RTL against the model, every output compared every cycle, constrained-random | 30 seeds × 50,000 cycles = 1.5 M cycles, 0 mismatches |
-| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 268 runs (≈15.9 M cycles), 0 errors |
+| Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 285 runs (≈21 M cycles), 0 errors |
+| Second simulator | The same RTL read into Hardcaml (OCaml) with `hardcaml_of_verilog` and run in Cyclesim, against the same model vectors | 48 runs (28 example scenarios, 20 random programs, 1.18 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
 | Formal proofs | Thread isolation (core) and exact transmit bit timing (LCU), SymbiYosys k-induction, unbounded | both proven; 12 / 12 planted bugs break a proof |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
@@ -20,7 +21,7 @@ each check would have caught. Every number here can be reproduced with the comma
 | Gate level | The same cocotb tests on the hardened netlist (Tiny Tapeout `gl_test`) | pass |
 | Lint | Verilator `-Wall` | clean |
 | Layout | Detailed routing DRC, LVS, Tiny Tapeout precheck | 0 violations; LVS match (27,500 devices, 27,336 nets); precheck pass |
-| Timing | Static timing after layout, 3 corners, 30 ns (33.3 MHz) | setup slack +1.6 ns (slow), +12.3 ns (typical), +18.4 ns (fast); hold met at all corners |
+| Timing | Static timing after layout, 3 corners, 27.5 ns (36.4 MHz) | setup slack +3.8 ns (slow), +12.7 ns (typical), +17.8 ns (fast); hold met at all corners |
 
 ## 1. The golden model comes first
 
@@ -34,7 +35,7 @@ The reference devices in `sw/loom/devices.py` (UART monitor and driver, SPI targ
 with clock stretching, a logic recorder) see nothing but pin levels, cycle by cycle, like a real
 peripheral or a logic analyser. A wrong line-coding unit cannot pass by agreeing with itself.
 
-What the 237 tests cover:
+What the 261 tests cover:
 
 - **Instruction set** (`test_isa.py`): every instruction's result, flags and timing, including
   the barrel rule that a thread runs exactly once every 4 cycles.
@@ -57,6 +58,14 @@ What the 237 tests cover:
   note 27's example, 0xA2). Two negative tests show the checkers are not just accepting
   whatever LOOM sends: 0.24 µs WS2812 pulses are flagged, and a 1-Wire target that holds its
   0 bits for only 10 µs is read wrongly.
+- **Seven more in v1.7** (`test_protocols5.py`, runners in `oracles/proto5.py`): NES gamepad
+  against a 4021 shift-register model, TDM8 audio (frame sync on exactly one rising clock edge
+  per frame), MDIO against a clause-22 PHY model (and an absent PHY, read as all ones), a 93C46
+  Microwire EEPROM model with write-busy time, HDMI-CEC against a follower that ACKs its own
+  address, RC-6 mode 0, and USB Power Delivery; all seven are also read back by sigrok
+  (`nes_gamepad`, `tdm_audio`, `mdio`, `eeprom93xx`, `cec`, `ir_rc6`, `usb_power_delivery`,
+  which checks PD's CRC-32 and EOP). Five run on the RTL in lockstep with several seeds, CEC and
+  RC-6 once each because a frame is millions of cycles.
 - **Eleven more protocols, firmware only** (`test_protocols2.py`): CAN 2.0A, LIN, Modbus RTU,
   DMX512, DShot600, NEC infrared, Wiegand, PS/2 keyboard and a quadrature encoder (with WS2812
   and 1-Wire above). Each is checked by a decoder in `sw/loom/decoders.py` written from the
@@ -100,7 +109,7 @@ What the 237 tests cover:
   recorded signal; the exact replay timing rule.
 
 ```
-cd sw && python3 -m pytest -q        # 237 passed, about 20 minutes (sigrok-cli for 40 of them, tshark and scapy for 7)
+cd sw && python3 -m pytest -q        # 261 passed, about 20 minutes (some need sigrok-cli, tshark and scapy, and skip without them)
 ```
 
 Writing the model first also found design problems early, while they were cheap to fix:
@@ -168,10 +177,32 @@ Scenarios:
   levels), `replay1` (record and replay of edges 1-3 cycles apart), 3 seeds each;
 - `capidle`: a 140,000-cycle capture that must write overflow entries;
 - `random`: constrained-random programs on all four threads with random pin activity and random
-  host traffic, 150 seeds, 5,000 cycles each.
+  host traffic, 150 seeds, 5,000 cycles each;
+- the seven protocols added in v1.7: `nes`, `tdm`, `mdio`, `microwire`, `usbpd` with 3 seeds
+  each, and `cec` (3.2 M cycles) and `rc6` (1.2 M cycles) once, at their real timings.
 
 ```
-cd verif && ./run_core_all.sh 150 5000        # 268 runs, 0 failing, about 40 minutes
+cd verif && ./run_core_all.sh 150 5000        # 285 runs, 0 failing, about 50 minutes
+```
+
+### A second simulator, in another language: Hardcaml
+
+`verif/hardcaml/` runs the same RTL in [Hardcaml](https://github.com/janestreet/hardcaml),
+Jane Street's hardware library for OCaml. `hardcaml_of_verilog` reads the Verilog through
+yosys into a Hardcaml circuit, and Hardcaml's cycle simulator (Cyclesim) replays the vectors
+that `gen_core_vectors.py` writes from the Python model, comparing exactly what `tb_core.v`
+compares: the 20 pin outputs and enables and the executed instruction every cycle, then the
+host-out words and all registers. Memories are loaded through the core's own host ports.
+
+So the RTL is checked by two simulators that share no code (iverilog's event-driven Verilog,
+and yosys's synthesis read into OCaml), against a model in a third language. Result:
+28 example scenarios (every protocol family, including 10BASE-T, USB full speed and USB PD)
+and 20 random programs, 1.18 M cycles, 0 errors. As a check that it can fail, two of the
+planted line-coding bugs (a bit one cycle too long, MSB and LSB swapped) give hundreds of
+mismatches in the first UART and SPI scenarios.
+
+```
+cd verif/hardcaml && ./run.sh 20 5000         # install steps in verif/hardcaml/README.md
 ```
 
 ### Coverage
@@ -330,7 +361,10 @@ order:
    precheck still check the final layout.
 5. **Timing at the slow corner.** At 25 ns the slow corner failed by 3.4 ns. The worst paths
    start at the program SRAM, which takes 6.8 ns from clock to data at 1.08 V and 125 °C. At
-   30 ns (33.3 MHz) every corner passes.
+   30 ns (33.3 MHz) every corner passes. v1.7 fetches instructions two cycles ahead, which takes
+   the SRAM off the critical path: at 27.5 ns (36.4 MHz) every corner passes, with +3.8 ns of
+   setup slack at the slow corner. At 25 ns setup still passes (+0.94 ns) but four hold paths
+   at the fast corner miss by up to 25 ps, so 27.5 ns is the build target.
 
 Two layout fixes also stayed in: a placement blockage between the two SRAMs, so no logic can be
 trapped in the gap, and a Metal4 routing blockage over both macros. The full history is in
@@ -389,7 +423,7 @@ start bit and sends a 1 as high-then-low.
 
 ## 7b. Changes to the RTL after v1.6
 
-Six changes, each checked by everything above (lockstep runs, the line-coding unit seeds, both
+Seven changes, each checked by everything above (and the Hardcaml bench for the last) (lockstep runs, the line-coding unit seeds, both
 proofs, the planted bugs and cocotb) before it went in:
 
 | Change | Why | Behaviour at the pins |
@@ -400,8 +434,9 @@ proofs, the planted bugs and cocotb) before it went in:
 | `BRD` minimum 2 cycles (was 4) | a 10BASE-T half bit is 50 ns, one cycle at 20 MHz | new bit periods 2 and 3; nothing else |
 | `DIFF`: in an unclocked mode, `MODE` bit 2 makes the clock pin carry the complement of the data pin | differential pairs (10BASE-T TD+/TD−); two threads can't make a pair, as each acts one cycle after the other | the clock pin was never driven in unclocked modes before |
 | `EOP`: with `DIFF`, `MODE` bit 3 appends a USB end of packet (SE0, SE0, J) after the last queued word | the end of a USB packet moves with the bit stuffing, so software can't time it | the pins stay driven for three more bit times, then are let go as before |
+| Registers that reset to 1 (pin synchronisers, `BRD`, CRC width, line levels, the SPI chip-select synchroniser) stored XORed with their reset value, and the host FIFOs' entries one flat register instead of a Verilog memory | the IHP flip-flop only resets to 0, so synthesis stored those registers complemented under generated names, and the netlist equivalence check could not pair them with the RTL | unchanged: the same logic with an inverter moved into the RTL |
 
-The first three change no behaviour, so the model did not change for them and every earlier
+The first three and the last change no behaviour, so the model did not change for them and every earlier
 result still applies to them directly. For the last three the model changed with the RTL, the
 timing proof was widened (every BRD from 2; the second pin of the pair: driven exactly when
 the data pin is, at the opposite level, and never without `DIFF`; with `EOP`, exactly two bit
@@ -429,6 +464,12 @@ speed 1.25–1.5 µs). On the RTL it runs as `usbtx` (three seeds, random speed 
 
 - **Formal proofs beyond the two above.** Receive, clocked modes, line codes other than NRZ,
   bit stuffing, capture/replay and the SPI host port are verified in simulation only.
+- **Formal equivalence of the netlist and the RTL.** The netlist is simulated by the
+  gate-level cocotb run; a proof that it is the same circuit is in progress
+  (`formal/equiv/`): 2,568 of 3,496 paired flip-flops and outputs are proven on the chip's
+  27.5 ns netlist and none shown different. The rest depended on registers that reset to 1,
+  which synthesis stored complemented under generated names; the RTL now stores them so that
+  every flip-flop resets to 0, and the check is to be rerun on the next build's netlist.
 - **The SPI host port against the model.** `loom_host.v` is checked by the cocotb tests, not by
   cycle-exact comparison, because the model has no SPI port.
 - **The demo-board script's pin layer.** `host/loom_board.py`'s command encodings are tested
@@ -444,4 +485,9 @@ speed 1.25–1.5 µs). On the RTL it runs as `usbtx` (three seeds, random speed 
   6); the ones they don't are checked only by models written for this project.
 - **Speed limits of the target modes.** The I²C and SPI targets poll their pins in firmware, so
   they are tested to 400 kHz (I²C) and 250 kHz (SPI SCK), not beyond.
+- **Slew and load limits after layout.** The build passes, but at the slow corner 36 pins see
+  a transition above the cell library's characterised maximum (2.51 ns; the worst is 3.5 ns),
+  and 22 outputs drive more than their capacitance limit, 17 of them SRAM data outputs (up to
+  0.114 pF against 0.064 pF). Timing at those pins is extrapolated from the library tables.
+  (The 2,316 slew warnings in the summary are against the build's own, tighter 1.0 ns target.)
 - **Silicon and FPGA.** No hardware run yet.

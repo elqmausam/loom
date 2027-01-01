@@ -464,6 +464,81 @@ def _():
     return want + ["device errors: []"], got + [f"device errors: {dev.errors}"]
 
 
+# --------------------------------------------------------------------------- 33 to 40
+@case("NES gamepad: six reads, button combinations", "spi + nes_gamepad")
+def _():
+    from oracles import proto5 as p3
+    pr = [0x00, 0x01, 0x80, 0x5A, 0x13, 0xFE]
+    _, _, rec = p3.nes(pr)
+    return (["No button is pressed", "A", "East", "B + Start + North + West", "A + B + North",
+             "B + Select + Start + North + South + West + East"],
+            sr.decode(rec, ["latch", "clk", "data"],
+                      ["spi:clk=clk:miso=data:cpol=1:cpha=0:bitorder=msb-first", "nes_gamepad"], "nes_gamepad"))
+
+
+@case("TDM8 audio, 16-bit slots, two passes of a 2-frame table", "tdm_audio")
+def _():
+    from oracles import proto5 as p3
+    tab = [random.Random(8).randrange(1 << 32) for _ in range(8)]
+    _, slots, rec = p3.tdm(8, tab, 2)
+    got = sr.decode(rec, ["bclk", "fs", "sd"],
+                    ["tdm_audio:clock=bclk:frame=fs:data=sd:bps=16:channels=8:edge=rising"], "tdm_audio")
+    return ["%04x" % v for v in slots], [g.split(": ")[1] for g in got]
+
+
+@case("MDIO (clause 22): reads, a write, a read of an absent PHY", "mdio")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.mdio({0: 0x1140, 1: 0x796D, 2: 0x0022, 3: 0x1622},
+                        [(1 << 5 | 2, None), (1 << 5 | 3, None), (0x400 | 1 << 5 | 0, 0x3100),
+                         (1 << 5 | 0, None), (2 << 5 | 1, None)])
+    got = [l for l in sr.decode(rec, ["mdc", "mdio"], ["mdio:mdc=mdc:mdio=mdio"], "mdio")
+           if l.startswith(("READ", "WRITE"))]
+    return (["READ:  0022 PHYAD: 01 REGAD: 02", "READ:  1622 PHYAD: 01 REGAD: 03",
+             "WRITE: 3100 PHYAD: 01 REGAD: 00", "READ:  3100 PHYAD: 01 REGAD: 00",
+             "READ:  FFFF PHYAD: 02 REGAD: 01 ERROR"], got)
+
+
+@case("Microwire 93C46: reads, EWEN + WRITE + EWDS, read back", "microwire + eeprom93xx")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.microwire([0x1000 + i for i in range(64)], [(5, None), (0x100 | 7, 0xBEEF), (7, None)])
+    got = [l for l in sr.decode(rec, ["cs", "sk", "si", "so"],
+                                ["microwire:cs=cs:sk=sk:si=si:so=so", "eeprom93xx:addresssize=6:wordsize=16"],
+                                "eeprom93xx") if l != "Not enough word bits"]
+    return (["Read word", "Address: 0x0005", "Data: 0x1005", "Write enable", "Write word",
+             "Address: 0x0007", "Data: 0xbeef", "Write disable", "Read word", "Address: 0x0007",
+             "Data: 0xbeef"], got)
+
+
+@case("HDMI-CEC: Image View On, Active Source (TV acks), poll", "cec")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.cec([[0x40 | 1 << 8, 0x04], [0x40 | 2 << 8, 0x82, 0x10], [0x45]])
+    got = [l for l in sr.decode(rec, ["cec"], ["cec:cec=cec"], "cec") if l.startswith("HDR")]
+    return (["HDR: Playback_1, TV | OPC: IMAGE_VIEW_ON | R: ACK",
+             "HDR: Playback_1, TV | OPC: ACTIVE_SOURCE | OPS: 0x10 | R: ACK"], got)
+
+
+@case("RC-6 mode 0 infrared (receiver-module envelope)", "ir_rc6")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.rc6([(0x1F20, 1), (0x9F2E, 0)])
+    d = [l for l in sr.decode(rec, ["ir"], ["ir_rc6:ir=ir"], "ir_rc6", downsample=300) if l not in "01"]
+    return (["Synchronisation", "Startbit", "Field: 0", "Toggle: 1", "Address: 1F", "Data: 20",
+             "Synchronisation", "Startbit", "Field: 0", "Toggle: 0", "Address: 9F", "Data: 2E"], d)
+
+
+@case("USB Power Delivery: GoodCRC, Source_Capabilities, Request (CRC-32, EOP)", "usb_power_delivery")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.usb_pd([[0x0041], [0x1161, 0x912C, 0x2601], [0x1082, 0x012C, 0x1304]])
+    d = [l for l in sr.decode(rec, ["cc1"], ["usb_power_delivery:cc1=cc1"], "usb_power_delivery")
+         if l.startswith(("H:", "CRC", "Bad", "No EOP", "(r"))]
+    return (["H:0041", "(r2) SNK[0]: GOOD CRC", "CRC:a8bb6cbb", "H:1161", "(r2) SRC[0]: SOURCE CAP",
+             "CRC:f2c9b593", "H:1082", "(r3) SNK[0]: REQUEST", "CRC:89ae7d99"], d)
+
+
 # --------------------------------------------------------------------------- USB
 def _usb(low, brd, mhz):
     from oracles.usb import run_usb_tx

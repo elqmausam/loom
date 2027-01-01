@@ -68,12 +68,13 @@ module loom_host (
     input  wire [8:0]  dbg_pc
 );
     // ---------------------------------------------------------------- SPI bits
-    reg [2:0] cs_s, sck_s;
+    reg [2:0] cs_sn, sck_s;   // cs_sn: cs_s stored complemented, so it resets to 0
+    wire [2:0] cs_s = ~cs_sn;
     reg [1:0] mosi_s;
     always @(posedge clk or negedge rst_n)
-        if (!rst_n) begin cs_s <= 3'b111; sck_s <= 3'b000; mosi_s <= 2'b00; end
+        if (!rst_n) begin cs_sn <= 3'b000; sck_s <= 3'b000; mosi_s <= 2'b00; end
         else begin
-            cs_s <= {cs_s[1:0], cs_n}; sck_s <= {sck_s[1:0], sck}; mosi_s <= {mosi_s[0], mosi};
+            cs_sn <= ~{cs_s[1:0], cs_n}; sck_s <= {sck_s[1:0], sck}; mosi_s <= {mosi_s[0], mosi};
         end
     wire sel = !cs_s[1];
     wire cs_fall = cs_s[2] && !cs_s[1];

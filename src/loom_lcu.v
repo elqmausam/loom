@@ -86,12 +86,21 @@ module loom_lcu #(
     end endgenerate
 
     // ---------------------------------------------------------------- state
-    reg [15:0] pins, brd, mode;
+    reg [15:0] pins, mode;
+    // Registers whose reset value is not 0 are stored XORed with it (brd_x, crcw_x, ...), so
+    // every flip-flop resets to 0: the IHP flip-flop has only a reset-to-0 input, and a register
+    // that resets to 1 would otherwise be stored complemented under a generated name, which
+    // keeps the netlist equivalence check (formal/equiv) from pairing it with the RTL.
+    reg [15:0] brd_x;
+    wire [15:0] brd = brd_x ^ 16'd4;
     reg [31:0] poly;
     reg [15:0] init_hi;           // INIT_LO loads {init_hi, value} straight into the CRC
-    reg [5:0]  crcw;
+    reg [5:0]  crcw_x;
+    wire [5:0] crcw = crcw_x ^ 6'd16;
     reg        seamless, resync;
-    reg        tx_level, rx_level, tx_last, rx_last;
+    reg        tx_level_n, rx_level_n, tx_last_n, rx_last_n;
+    wire       tx_level = ~tx_level_n, rx_level = ~rx_level_n;
+    wire       tx_last = ~tx_last_n, rx_last = ~rx_last_n;
     reg [3:0]  tx_run, rx_run;
     reg [1:0]  hold_kind;
     reg [15:0] hold_w;
@@ -103,7 +112,8 @@ module loom_lcu #(
     reg [15:0] rx_word, off;
     reg        first, contig, wait_edge, estart_xfer;
     reg        dp_prev, dp_v, edge_prev, edge_v;
-    reg        cur_is_stuff, cur_v, cur0, cur1, prev0, prev1;
+    reg        cur_is_stuff, cur_v, cur0, cur1, prev0_n, prev1_n;
+    wire       prev0 = ~prev0_n, prev1 = ~prev1_n;
     reg        just_ended;
 
     // ---------------------------------------------------------------- next state
@@ -428,24 +438,24 @@ module loom_lcu #(
     // ---------------------------------------------------------------- registers
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            pins <= 0; brd <= 16'd4; mode <= 0; poly <= 0; init_hi <= 0; crc <= 0; crcw <= 6'd16;
+            pins <= 0; brd_x <= 0; mode <= 0; poly <= 0; init_hi <= 0; crc <= 0; crcw_x <= 0;
             rxcont <= 0; seamless <= 0; resync <= 0;
-            tx_level <= 1; rx_level <= 1; tx_last <= 1; rx_last <= 1; tx_run <= 0; rx_run <= 0;
+            tx_level_n <= 0; rx_level_n <= 0; tx_last_n <= 0; rx_last_n <= 0; tx_run <= 0; rx_run <= 0;
             stuff_err <= 0;
             hold_v <= 0; hold_kind <= 0; hold_w <= 0; hold_n <= 0; hold_noedge <= 0;
             active <= 0; kind <= 0; txw <= 0; txi <= 0; n <= 0; rx_count <= 0; rx_word <= 0;
             off <= 0; first <= 0; contig <= 0; wait_edge <= 0; estart_xfer <= 0;
             dp_prev <= 0; dp_v <= 0; edge_prev <= 0; edge_v <= 0;
-            cur_is_stuff <= 0; cur_v <= 0; cur0 <= 0; cur1 <= 0; prev0 <= 1; prev1 <= 1;
+            cur_is_stuff <= 0; cur_v <= 0; cur0 <= 0; cur1 <= 0; prev0_n <= 0; prev1_n <= 0;
             done_v <= 0; done_word <= 0; buf_v <= 0; rx_buf <= 0; overrun <= 0; just_ended <= 0;
             ov_dv <= 0; ov_dpin <= 0; ov_dlvl <= 0; ov_dod <= 0;
             ov_cv <= 0; ov_cpin <= 0; ov_clvl <= 0; ov_cod <= 0;
         end else begin
-            pins <= n_pins; brd <= n_brd; mode <= n_mode; poly <= n_poly; init_hi <= n_init_hi;
-            crc <= n_crc; crcw <= n_crcw; rxcont <= n_rxcont; seamless <= n_seamless;
+            pins <= n_pins; brd_x <= n_brd ^ 16'd4; mode <= n_mode; poly <= n_poly; init_hi <= n_init_hi;
+            crc <= n_crc; crcw_x <= n_crcw ^ 6'd16; rxcont <= n_rxcont; seamless <= n_seamless;
             resync <= n_resync;
-            tx_level <= n_tx_level; rx_level <= n_rx_level; tx_last <= n_tx_last;
-            rx_last <= n_rx_last; tx_run <= n_tx_run; rx_run <= n_rx_run; stuff_err <= n_stuff_err;
+            tx_level_n <= ~n_tx_level; rx_level_n <= ~n_rx_level; tx_last_n <= ~n_tx_last;
+            rx_last_n <= ~n_rx_last; tx_run <= n_tx_run; rx_run <= n_rx_run; stuff_err <= n_stuff_err;
             hold_v <= n_hold_v; hold_kind <= n_hold_kind; hold_w <= n_hold_w; hold_n <= n_hold_n;
             hold_noedge <= n_hold_noedge;
             active <= n_active; kind <= n_kind; txw <= n_txw; txi <= n_txi; n <= n_n;
@@ -454,7 +464,7 @@ module loom_lcu #(
             estart_xfer <= n_estart_xfer;
             dp_prev <= n_dp_prev; dp_v <= n_dp_v; edge_prev <= n_edge_prev; edge_v <= n_edge_v;
             cur_is_stuff <= n_cur_is_stuff; cur_v <= n_cur_v; cur0 <= n_cur0; cur1 <= n_cur1;
-            prev0 <= n_prev0; prev1 <= n_prev1;
+            prev0_n <= ~n_prev0; prev1_n <= ~n_prev1;
             done_v <= n_done_v; done_word <= n_done_word; buf_v <= n_buf_v; rx_buf <= n_rx_buf;
             overrun <= n_overrun; just_ended <= n_just_ended;
             ov_dv <= n_ov_dv; ov_dpin <= n_ov_dpin; ov_dlvl <= n_ov_dlvl; ov_dod <= n_ov_dod;

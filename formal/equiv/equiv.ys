@@ -1,0 +1,52 @@
+# Equivalence of the RTL in src/ and a gate-level netlist (gate.v, prepared by run.sh), with
+# yosys's own equivalence passes. See README.md.
+
+# gold: the RTL, flattened, memories as flip-flops
+read_verilog -sv sram_cut.v
+read_verilog -sv ../../src/loom_sram.v ../../src/loom_lcu.v ../../src/loom_core.v ../../src/loom_host.v ../../src/tt_um_loom.v
+hierarchy -top tt_um_loom
+proc; flatten; opt_clean; memory_map; opt -fast
+# names to keep: flip-flop outputs (every name a flip-flop's output net goes by: the netlist
+# keeps just one of them, rs[1] or core.lcu[0].u.rst_n, say) and the top-level ports
+select -set q t:*dff* %co:+[Q] w:* %i %a
+rename -hide w:* @q %d tt_um_loom/x:* %d
+async2sync; dffunmap
+splitnets
+opt_clean
+rename tt_um_loom gold
+design -stash gold
+
+# gate: the netlist, cells from the PDK's Liberty functions
+read_liberty -ignore_miss_func cells.lib
+read_verilog -sv sram_cut.v
+read_verilog gate.v
+hierarchy -top tt_um_loom
+# The netlist keeps all its names. Only names that are flip-flop outputs in the RTL are kept on
+# the RTL side, so pairs can only form there; on the netlist side such a name may be a flip-flop
+# output or, for a register that resets to 1, the inverter after a flip-flop that stores the
+# complement (the IHP flip-flop only resets to 0).
+proc
+# flatten the SRAM stand-in as the RTL side does ('.' between levels), then the standard cells
+# with '|', so that the cells' own pin and internal nets (fanout123|A, _4567_|IQ, ...) can be
+# told apart from the netlist's nets and hidden: otherwise they lend their names to the nets
+setattr -mod -set keep_hierarchy 1 sg13cmos5l_*
+flatten
+setattr -mod -unset keep_hierarchy sg13cmos5l_*
+flatten -separator |
+rename -hide w:*|*
+opt_clean
+async2sync; dffunmap
+splitnets
+rename tt_um_loom gate
+design -stash gate
+
+design -copy-from gold -as gold gold
+design -copy-from gate -as gate gate
+# one $equiv cell per flip-flop and per output bit, paired by name
+equiv_make gold gate equiv
+hierarchy -top equiv
+# each flip-flop's next state and each output, assuming the flip-flops it reads are equal
+equiv_simple -seq 1
+# what is left, by induction over all of them together
+equiv_induct -seq 1
+equiv_status

@@ -1505,3 +1505,219 @@ class AvrPdi(Device):
 
     def drive(self):
         return {self.data: self.out}
+
+
+# ----------------------------------------------------------------------------- NES gamepad
+class NesPad(Device):
+    """An NES controller: a CD4021 shift register. LATCH high loads the 8 buttons (A, B, Select,
+    Start, Up, Down, Left, Right; pressed = 0 on the wire) and puts A on DATA; each rising edge
+    of CLK shifts the next button out. After the 8th, DATA reads 0 (the 4021's serial input is
+    grounded on the pad). presses: list of button bytes (bit 0 = A, 1 = pressed), one per read."""
+
+    def __init__(self, latch, clk, data, presses):
+        self.latch, self.clk, self.data = latch, clk, data
+        self.presses, self.n = list(presses), 0
+        self.sr, self.pl, self.pc = 0xFF, 0, 1
+        self.reads = 0
+
+    def observe(self, c, lv):
+        la, ck = b(lv, self.latch), b(lv, self.clk)
+        if la:
+            p = self.presses[self.reads] if self.reads < len(self.presses) else 0
+            self.sr = (~p) & 0xFF                         # pressed = 0
+            self.n = 0
+        if self.pl and not la:
+            self.reads += 1
+        if ck and not self.pc and not la:
+            self.sr >>= 1                                 # 0 shifts in
+            self.n += 1
+        self.pl, self.pc = la, ck
+
+    def drive(self):
+        return {self.data: self.sr & 1}
+
+
+# ----------------------------------------------------------------------------- MDIO
+class MdioPhy(Device):
+    """An Ethernet PHY's management port (IEEE 802.3 clause 22): MDC from the station, MDIO
+    bidirectional with a pull-up. The PHY samples MDIO on rising MDC edges: preamble (32 ones),
+    ST 01, OP (10 read, 01 write), PHYAD, REGAD, turnaround, 16 data bits MSB first. On a read
+    it drives 0 in the second turnaround bit and then the data, changing after rising edges
+    (the first change comes after the rising edge of the first turnaround bit).
+    regs: {reg: value}; writes: (phyad, reg, value) it accepted; errors: what it saw wrong."""
+
+    def __init__(self, mdc, mdio, phyad, regs):
+        self.mdc, self.mdio, self.addr = mdc, mdio, phyad
+        self.regs = dict(regs)
+        self.prev, self.ones, self.bits, self.out = 1, 0, [], None
+        self.tx, self.writes, self.errors = [], [], []
+
+    def observe(self, c, lv):
+        ck, d = b(lv, self.mdc), b(lv, self.mdio)
+        if ck and not self.prev:                       # rising edge
+            if self.tx:
+                self.out = self.tx.pop(0)              # changes just after the edge
+            else:
+                self.out = None
+                self.sample(c, d)
+        self.prev = ck
+
+    def sample(self, c, d):
+        if not self.bits:
+            if d == 1:
+                self.ones += 1
+                return
+            if self.ones < 32:
+                self.ones = 0
+                return
+        self.bits.append(d)
+        v = self.bits
+        if len(v) == 14:
+            st, op = v[0:2], v[2:4]
+            pa = int("".join(map(str, v[4:9])), 2)
+            ra = int("".join(map(str, v[9:14])), 2)
+            if st != [0, 1]:
+                self.errors.append((c, "bad ST"))
+            if op == [1, 0] and pa == self.addr:      # read: Z, 0, data
+                val = self.regs.get(ra, 0xFFFF)
+                self.tx = [0] + [val >> (15 - i) & 1 for i in range(16)]   # after TA1
+                self.out = None
+                self.bits, self.ones = [], 0
+            elif op != [0, 1]:
+                self.bits, self.ones = [], 0
+        elif len(v) == 32:                            # write: TA 10, then data
+            pa = int("".join(map(str, v[4:9])), 2)
+            ra = int("".join(map(str, v[9:14])), 2)
+            if v[14:16] != [1, 0]:
+                self.errors.append((c, "bad write turnaround"))
+            val = int("".join(map(str, v[16:32])), 2)
+            if pa == self.addr:
+                self.regs[ra] = val
+                self.writes.append((pa, ra, val))
+            self.bits, self.ones = [], 0
+
+    def drive(self):
+        return {self.mdio: self.out}
+
+
+# ----------------------------------------------------------------------------- Microwire
+class Eeprom93C46(Device):
+    """A 93C46 Microwire EEPROM in x16 mode (64 words), from the Microchip 93AA46/93C46 data
+    sheet. CS active high; DI taken on rising SK edges: start bit 1, opcode (2 bits), address
+    (6 bits). READ (10): DO gives a dummy 0, then 16 data bits MSB first, each changing after a
+    rising SK edge; it goes on to the next words while CS stays high. EWEN (00 11xxxx) allows
+    writes, EWDS (00 00xxxx) stops them. WRITE (01): 16 data bits, programmed when CS falls;
+    while it programs, DO reads 0 when CS is high (busy) and 1 when done (ready).
+    words: 64 values; writes: (addr, value) programmed; errors: what it saw wrong."""
+
+    def __init__(self, cs, sk, di, do, words=None, busy_cycles=30000):
+        self.cs, self.sk, self.di, self.do = cs, sk, di, do
+        self.mem = list(words) if words else [0xFFFF] * 64
+        self.busy_cycles, self.busy_until = busy_cycles, 0
+        self.pcs, self.psk, self.bits, self.out = 0, 0, [], None
+        self.rd, self.rdaddr, self.ewen, self.pending = [], 0, False, None
+        self.writes, self.errors, self.now = [], [], 0
+
+    def observe(self, c, lv):
+        self.now = c
+        cs, sk, di = b(lv, self.cs), b(lv, self.sk), b(lv, self.di)
+        if not cs:
+            if self.pcs and self.pending is not None:
+                a, v = self.pending
+                self.mem[a] = v
+                self.writes.append((a, v))
+                self.busy_until = c + self.busy_cycles
+            self.bits, self.rd, self.out, self.pending = [], [], None, None
+        elif sk and not self.psk:                    # rising SK, CS high
+            if self.rd:
+                self.out = self.rd.pop(0)
+                if not self.rd:                      # sequential read: the next word
+                    self.rdaddr = (self.rdaddr + 1) & 63
+                    v = self.mem[self.rdaddr]
+                    self.rd = [v >> (15 - i) & 1 for i in range(16)]
+            else:
+                self.take(di)
+        elif cs and not self.bits and not self.rd:
+            self.out = 0 if c < self.busy_until else 1   # status while CS is high
+        self.pcs, self.psk = cs, sk
+
+    def take(self, di):
+        if not self.bits and di == 0:
+            return                                   # waiting for the start bit
+        self.bits.append(di)
+        v = self.bits
+        if len(v) == 9:
+            op = v[1] << 1 | v[2]
+            a = int("".join(map(str, v[3:9])), 2)
+            if op == 2:                              # READ
+                self.rdaddr = a
+                w = self.mem[a]
+                self.out = 0                         # dummy bit
+                self.rd = [w >> (15 - i) & 1 for i in range(16)]
+            elif op == 0:
+                if a >> 4 == 3:
+                    self.ewen = True
+                elif a >> 4 == 0:
+                    self.ewen = False
+        elif len(v) == 25 and (v[1] << 1 | v[2]) == 1:   # WRITE
+            a = int("".join(map(str, v[3:9])), 2)
+            val = int("".join(map(str, v[9:25])), 2)
+            if self.ewen:
+                self.pending = (a, val)
+            else:
+                self.errors.append((self.now, "WRITE while writes are disabled"))
+
+    def drive(self):
+        return {self.do: self.out}
+
+
+# ----------------------------------------------------------------------------- HDMI-CEC
+class CecFollower(Device):
+    """An HDMI-CEC device on the open-drain CEC line, from the HDMI 1.4 CEC timing: a start bit
+    is low for 3.7 ms of 4.5 ms, a data bit is 2.4 ms with the line low for 0.6 ms (1) or
+    1.5 ms (0), sampled at 1.05 ms. Blocks are 8 bits MSB first, EOM, ACK; the first block is
+    initiator << 4 | destination. For a message to its own logical address it acknowledges each
+    block by holding the line low for 1.5 ms in the ACK bit. ns: nanoseconds per cycle.
+    messages: (initiator, destination, data bytes) it received."""
+
+    def __init__(self, pin, addr, ns=30):
+        self.pin, self.addr, self.ns = pin, addr, ns
+        self.prev, self.fall, self.hold_until = 1, None, -1
+        self.bits, self.blocks, self.dest, self.messages = [], [], None, []
+
+    def ms(self, x):
+        return int(x * 1e6 / self.ns)
+
+    def observe(self, c, lv):
+        self._c = c
+        v = b(lv, self.pin)
+        if self.prev and not v:                       # falling edge: a bit starts
+            self.fall = c
+            if len(self.bits) == 9 and self.blocks_acked():
+                self.hold_until = c + self.ms(1.5)    # ACK: a 0
+        if not self.prev and v and self.fall is not None:
+            low = (c - self.fall) * self.ns / 1e6
+            if low > 3.0:                             # start bit
+                self.bits, self.blocks, self.dest = [], [], None
+            else:
+                self.bits.append(1 if low < 1.05 else 0)
+                if len(self.bits) == 10:
+                    byte = int("".join(map(str, self.bits[:8])), 2)
+                    self.blocks.append(byte)
+                    if len(self.blocks) == 1:
+                        self.dest = byte & 15
+                    if self.bits[8]:                  # EOM
+                        h = self.blocks[0]
+                        self.messages.append((h >> 4, h & 15, self.blocks[1:]))
+                    self.bits = []
+        self.prev = v
+
+    def blocks_acked(self):
+        if not self.blocks:                           # the header: is it for us?
+            return (int("".join(map(str, self.bits[:8])), 2) & 15) == self.addr
+        return self.dest == self.addr
+
+    _c = 0
+
+    def drive(self):
+        return {self.pin: 0 if self._c < self.hold_until else None}

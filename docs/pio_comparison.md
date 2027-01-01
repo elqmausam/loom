@@ -25,7 +25,7 @@ the file), and assembles the LOOM examples. Running it reproduces every number i
 |---|---|---|
 | Program memory | 32 instructions per PIO block, shared by its 4 state machines; 2 blocks (RP2350: 3) | 512 words, shared by 4 threads |
 | Engines | 8 state machines | 4 threads |
-| Instruction rate | 1 per cycle per state machine, at the system clock (125 MHz default) | 1 per 4 cycles per thread: 8.3 M/s each at 33.3 MHz |
+| Instruction rate | 1 per cycle per state machine, at the system clock (125 MHz default) | 1 per 4 cycles per thread: 9.1 M/s each at 36.4 MHz |
 | Arithmetic | no add or XOR: decrement X/Y, compare X≠Y, invert, bit-reverse, shift in/out | add, subtract, logic, shifts, compare-and-branch |
 | Bit-level hardware | shift registers, side-set | per-thread line-coding unit: NRZI, Manchester, bit stuffing, CRC up to 32 bits, open drain, clocked modes |
 | Who does the rest | the RP2040's ARM cores | LOOM itself; the host only sends payload |
@@ -57,11 +57,9 @@ replies. PIO's count is only the PIO side; the CPU work is in the last column.
   When the job is a shift register with exact timing, PIO does it with almost nothing, and the
   ARM core next to it is free for the rest.
 - **PIO is much faster.** A state machine runs an instruction every cycle at the system clock;
-  a LOOM thread runs one every 4 cycles at 33.3 MHz, about 15 times slower. Pico-PIO-USB does
-  USB full speed (12 Mbit/s); LOOM's shortest bit is 2 cycles (60 ns at 33.3 MHz), but a
-  12 Mbit/s bit is 83.3 ns, which at 33.3 MHz is not a whole number of cycles, so LOOM does
-  USB low speed (1.5 Mbit/s) and leaves full speed to a 48 MHz clock that the slow corner may
-  not reach. The PIO quadrature decoder also follows far faster edges than
+  a LOOM thread runs one every 4 cycles at 36.4 MHz, about 14 times slower. Both do USB full
+  speed (12 Mbit/s): Pico-PIO-USB in a state machine, LOOM in its line-coding unit at a 36 MHz
+  clock (3 cycles per bit), which the slow corner meets; LOOM transmits only. The PIO quadrature decoder also follows far faster edges than
   LOOM's polling loop, which is tested to edges 1.5 µs apart.
 - **The PIO versions do more in places.** can2040 receives, arbitrates and acknowledges;
   LOOM's CAN example only transmits and checks for an ACK. Pico-PIO-USB is a full USB stack;

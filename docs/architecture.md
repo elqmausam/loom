@@ -7,7 +7,7 @@ exactly predictable timing. A line-coding unit does the bit-level work that firm
 for, and a capture-and-replay engine records unknown signals so that firmware can study them,
 replay them, or answer them.
 
-Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 33.3 MHz build target (meets timing at the slow corner, 1.08 V / 125 °C).
+Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 36.4 MHz build target (27.5 ns, meets timing at the slow corner, 1.08 V / 125 °C).
 
 ## 1. Design goals
 
@@ -37,7 +37,7 @@ better: [pio_comparison.md](pio_comparison.md).
 
 Why a barrel: four threads take turns in one pipeline, one instruction each per four cycles,
 always. With no stalls and no hazard logic, a thread's timing is exactly what its program says
-(8.3 MIPS per thread at the 33.3 MHz build clock), no matter what the other threads do. That turns concurrency from
+(9.1 MIPS per thread at the 36.4 MHz build clock), no matter what the other threads do. That turns concurrency from
 a timing risk into a guarantee.
 
 ## 3. Pins
@@ -150,9 +150,11 @@ with a synchronised handshake into the core:
 Early synthesis with the IHP SG13G2 cell library (`synth/area_report.md`) gives 0.31 mm² of
 standard cells plus 0.16 mm² of SRAM, 0.47 mm² in all, for 4 threads. That uses about 51% of the
 cell area that fits in an 8x4 tile at 60% density. 8 threads would need 90%, leaving no margin. **LOOM has 4
-threads.** After layout the chip meets timing at 33.3 MHz (30 ns) at every corner, with 1.6 ns of setup slack
-at the slow corner (1.08 V, 125 °C) and 12.3 ns at the typical corner. The worst paths start at the
-program SRAM, which takes 6.8 ns from clock to data at the slow corner. See `synth/area_report.md`.
+threads.** After layout the chip meets timing at 36.4 MHz (27.5 ns) at every corner, with 3.8 ns of setup slack
+at the slow corner (1.08 V, 125 °C) and 12.7 ns at the typical corner. Instructions are fetched two
+cycles ahead, so the program SRAM (6.8 ns from clock to data at the slow corner) is off the
+critical path; the worst path runs from a line-coding unit's settings register to its CRC
+register. See `synth/area_report.md`.
 
 ## 10. Verification plan
 
