@@ -35,6 +35,36 @@ Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 48 MH
 The same comparison with real PIO programs, protocol by protocol, including where PIO is
 better: [pio_comparison.md](pio_comparison.md).
 
+### Prior art, and what is new
+
+LOOM is not the first chip to do protocols in software with hardware help at the bit level.
+The closest are:
+
+| | What it has | What it leaves to software |
+|---|---|---|
+| **Ubicom IP2022** (2001) | A fast 8-bit CPU with two hardware SERDES units, each set to one of a fixed list of protocol modes: 10BASE-T (Manchester), USB (NRZI, bit stuffing, end of packet), SPI, UART, GPSI; four LFSR units for CRC ([data sheet](https://pic.hallikainen.org/techref/scenix/datasheet/ip2022/IP2K-DDS-IP2022DS-12.pdf)) | the protocol above the bits |
+| **XMOS xCORE** | Hardware threads and ports that serialise, strobe and time I/O by themselves; no fixed interfaces, I2C and SPI are built from ports and software ([AN03007](https://www.xmos.com/documentation/XM-015272-AN/html/doc/rst/an03007.html)) | line coding, stuffing and CRC |
+| **NXP FlexIO** | Shifters and timers that emulate UART, I2C, SPI, I2S and LIN ([AN12174](https://www.nxp.com/docs/en/application-note/AN12174.pdf)) | line coding, stuffing and CRC |
+| **RP2040 PIO**, **TI PRU** | see the table above | line coding, stuffing and CRC |
+
+What LOOM adds:
+
+1. **Line-coding features, not protocol modes.** The IP2022's SERDES picks a mode from a list
+   made for the protocols its designers chose. LOOM's line-coding unit has independent
+   settings that combine: NRZ, NRZI or Manchester; stuffing after K ones or after K equal
+   bits; a CRC of any width from 1 to 32 with any polynomial; open drain, clock stretching, a
+   differential pair, a USB end of packet. That is why the same unit carries CAN's stuffing, USB Power
+   Delivery's BMC, HDMI-CEC and RC-6, which none of its settings was named for.
+2. **Timing that is proven, not only designed.** The barrel gives each thread a fixed slot with
+   no stalls, and two formal proofs check it: no thread can change another thread's timing
+   (`formal/core_isolation`), and every line-coding unit puts each bit on the pin at exactly
+   the cycle the rules say (`formal/lcu_tx_timing`). Twelve planted bugs show the proofs fail
+   when they should.
+3. **Small and open, and proven equal after layout.** The whole engine is 0.35 mm² of logic
+   and two SRAMs in 130 nm, at 48 MHz guaranteed, and the chip's post-route netlist is
+   formally proven equal to the RTL (`formal/equiv`). Its area against dedicated controllers,
+   including where they are smaller: [synth/area_report.md](../synth/area_report.md).
+
 Why a barrel: four threads take turns in one pipeline, one instruction each per four cycles,
 always. With no stalls and no hazard logic, a thread's timing is exactly what its program says
 (12 MIPS per thread at the 48 MHz build clock), no matter what the other threads do. That turns concurrency from

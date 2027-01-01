@@ -1,4 +1,62 @@
-# Early area estimate (IHP SG13G2, typical 1.2 V, yosys 0.33 + ABC)
+# Area (IHP SG13G2 CMOS5L)
+
+## v1.7, the real RTL
+
+Synthesis of `src/` with the IHP cell library (typical corner, yosys + ABC), modules kept
+separate so each block's share shows:
+
+| Block | Cell area | Share | Flip-flops |
+|---|---:|---:|---:|
+| 4 line-coding units | 140,825 µm² | 40% | 1,224 |
+| Core: 4 thread contexts (512 register bits, PCs, timers), decode, ALU, 4 × 32-bit CRC | 139,003 µm² | 40% | 1,368 |
+| Thread FIFOs (channels, host in and out) | 44,989 µm² | 13% | 564 |
+| Host SPI port | 18,224 µm² | 5% | 214 |
+| Pin output combine (4 × `loom_ovdec`) and top level | 6,507 µm² | 2% | 2 |
+| **Logic** | **349,548 µm²** | | **3,372** |
+| 2 SRAM macros (program and data, 512 × 32 each) | 159,440 µm² | | |
+
+Flip-flops are 47% of the logic: LOOM is mostly state that a four-thread programmable engine
+needs (registers, FIFOs, CRC and polynomial registers, per-thread timers).
+
+After layout at 48 MHz (20.8 ns), the chip uses 0.446 mm² of standard cells, of which
+0.092 mm² is timing-repair buffers and 0.014 mm² clock tree, plus the SRAMs: 50% of the
+8 × 4 tile area (`final/metrics.csv` of the GDS build).
+
+## Against dedicated controllers
+
+`compare.sh` synthesises six open-source single-protocol controllers with the same flow and
+cells (pinned commits, default parameters), next to LOOM:
+
+| Design | What it is | Cell area | Flip-flops |
+|---|---|---:|---:|
+| [alexforencich/verilog-uart](https://github.com/alexforencich/verilog-uart) `uart` | UART, transmit and receive | 7,480 µm² | 79 |
+| [alexforencich/verilog-i2c](https://github.com/alexforencich/verilog-i2c) `i2c_master` | I2C controller | 7,576 µm² | 71 |
+| [nandland/spi-master](https://github.com/nandland/spi-master) `SPI_Master` | SPI controller | 2,814 µm² | 37 |
+| [freecores/sockit_owm](https://github.com/freecores/sockit_owm) `sockit_owm` | 1-Wire controller with bus interface | 6,452 µm² | 65 |
+| [ulixxe/usb_cdc](https://github.com/ulixxe/usb_cdc) `usb_cdc` | USB full-speed serial device (engine 23,826 µm² of it) | 40,276 µm² | 436 |
+| [freecores/can](https://github.com/freecores/can) `can_top` | CAN controller (SJA1000 style, 64-byte receive FIFO) | 130,099 µm² | 1,458 |
+| **The six together** | | **194,697 µm²** | 2,146 |
+| **LOOM** | 40 protocols, 4 at a time, new ones after fabrication | **341,281 µm²** logic + 159,440 µm² SRAM | 3,318 |
+
+How to read it, without flattering LOOM:
+
+- **For a fixed, known set of a few protocols, dedicated blocks are smaller.** LOOM is 2.6×
+  the area of these six together. It is about as large as fifteen controllers of the average
+  size above.
+- **The dedicated blocks also do more of each protocol.** The USB and CAN controllers receive
+  as well as transmit and filter messages; LOOM's USB and CAN programs transmit (CAN checks the
+  ACK slot).
+- **What the area buys:** one block for all 40 protocols in this repository (four at once),
+  protocols that were not planned when the chip was made, and exact timing that no other
+  thread can disturb. One line-coding unit, 35,206 µm², does the bit-level work (NRZI,
+  Manchester, bit stuffing, CRC of any width, differential pairs, USB end of packet) for
+  every one of them.
+- **Where area could still come from:** latches instead of flip-flops for the 1,024 register
+  and FIFO bits would save about 19,000 µm² (5%); the register file in SRAM would save more but
+  is a redesign. Neither is in v1.7.
+
+## Before the RTL: the early estimate
+
 
 Area-model RTL in `area_rtl/` has the same state and datapath widths as the golden model,
 but it is not functionally verified. The numbers are for deciding the configuration;

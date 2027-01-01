@@ -11,6 +11,14 @@ Nothing protocol-specific is built into the silicon. Bit order, clocking, line c
 stuffing, CRC polynomial and timing all come from the program, so LOOM can learn protocols after
 it is made.
 
+**What is new, and what isn't.** Chips like the Ubicom IP2022 and XMOS xCORE already did
+protocols in software with bit-level hardware help. LOOM's line-coding unit has no protocol
+modes: its features (NRZ/NRZI/Manchester, stuffing after K ones or K equal bits, any CRC,
+differential pairs, open drain, end of packet) combine freely, which is how one unit carries
+40 protocols. Its timing guarantees are formally proven, and so is the chip's post-route
+netlist against the RTL. How it compares, and where dedicated controllers are smaller:
+[prior art](docs/architecture.md#prior-art-and-what-is-new), [area](synth/area_report.md).
+
 Entry for the [Jane Street Protocol Emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/),
 built for Tiny Tapeout on IHP 130 nm (SG13CMOS5L), 8×4 tiles.
 
