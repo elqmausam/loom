@@ -464,6 +464,124 @@ def _():
     return want + ["device errors: []"], got + [f"device errors: {dev.errors}"]
 
 
+# --------------------------------------------------------------------------- 33 to 40
+@case("NES gamepad: six reads, button combinations", "spi + nes_gamepad")
+def _():
+    from oracles import proto5 as p3
+    pr = [0x00, 0x01, 0x80, 0x5A, 0x13, 0xFE]
+    _, _, rec = p3.nes(pr)
+    return (["No button is pressed", "A", "East", "B + Start + North + West", "A + B + North",
+             "B + Select + Start + North + South + West + East"],
+            sr.decode(rec, ["latch", "clk", "data"],
+                      ["spi:clk=clk:miso=data:cpol=1:cpha=0:bitorder=msb-first", "nes_gamepad"], "nes_gamepad"))
+
+
+@case("TDM8 audio, 16-bit slots, two passes of a 2-frame table", "tdm_audio")
+def _():
+    from oracles import proto5 as p3
+    tab = [random.Random(8).randrange(1 << 32) for _ in range(8)]
+    _, slots, rec = p3.tdm(8, tab, 2)
+    got = sr.decode(rec, ["bclk", "fs", "sd"],
+                    ["tdm_audio:clock=bclk:frame=fs:data=sd:bps=16:channels=8:edge=rising"], "tdm_audio")
+    return ["%04x" % v for v in slots], [g.split(": ")[1] for g in got]
+
+
+@case("MDIO (clause 22): reads, a write, a read of an absent PHY", "mdio")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.mdio({0: 0x1140, 1: 0x796D, 2: 0x0022, 3: 0x1622},
+                        [(1 << 5 | 2, None), (1 << 5 | 3, None), (0x400 | 1 << 5 | 0, 0x3100),
+                         (1 << 5 | 0, None), (2 << 5 | 1, None)])
+    got = [l for l in sr.decode(rec, ["mdc", "mdio"], ["mdio:mdc=mdc:mdio=mdio"], "mdio")
+           if l.startswith(("READ", "WRITE"))]
+    return (["READ:  0022 PHYAD: 01 REGAD: 02", "READ:  1622 PHYAD: 01 REGAD: 03",
+             "WRITE: 3100 PHYAD: 01 REGAD: 00", "READ:  3100 PHYAD: 01 REGAD: 00",
+             "READ:  FFFF PHYAD: 02 REGAD: 01 ERROR"], got)
+
+
+@case("Microwire 93C46: reads, EWEN + WRITE + EWDS, read back", "microwire + eeprom93xx")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.microwire([0x1000 + i for i in range(64)], [(5, None), (0x100 | 7, 0xBEEF), (7, None)])
+    got = [l for l in sr.decode(rec, ["cs", "sk", "si", "so"],
+                                ["microwire:cs=cs:sk=sk:si=si:so=so", "eeprom93xx:addresssize=6:wordsize=16"],
+                                "eeprom93xx") if l != "Not enough word bits"]
+    return (["Read word", "Address: 0x0005", "Data: 0x1005", "Write enable", "Write word",
+             "Address: 0x0007", "Data: 0xbeef", "Write disable", "Read word", "Address: 0x0007",
+             "Data: 0xbeef"], got)
+
+
+@case("HDMI-CEC: Image View On, Active Source (TV acks), poll", "cec")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.cec([[0x40 | 1 << 8, 0x04], [0x40 | 2 << 8, 0x82, 0x10], [0x45]])
+    got = [l for l in sr.decode(rec, ["cec"], ["cec:cec=cec"], "cec") if l.startswith("HDR")]
+    return (["HDR: Playback_1, TV | OPC: IMAGE_VIEW_ON | R: ACK",
+             "HDR: Playback_1, TV | OPC: ACTIVE_SOURCE | OPS: 0x10 | R: ACK"], got)
+
+
+@case("RC-6 mode 0 infrared (receiver-module envelope)", "ir_rc6")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.rc6([(0x1F20, 1), (0x9F2E, 0)])
+    d = [l for l in sr.decode(rec, ["ir"], ["ir_rc6:ir=ir"], "ir_rc6", downsample=300) if l not in "01"]
+    return (["Synchronisation", "Startbit", "Field: 0", "Toggle: 1", "Address: 1F", "Data: 20",
+             "Synchronisation", "Startbit", "Field: 0", "Toggle: 0", "Address: 9F", "Data: 2E"], d)
+
+
+@case("USB Power Delivery: GoodCRC, Source_Capabilities, Request (CRC-32, EOP)", "usb_power_delivery")
+def _():
+    from oracles import proto5 as p3
+    _, _, rec = p3.usb_pd([[0x0041], [0x1161, 0x912C, 0x2601], [0x1082, 0x012C, 0x1304]])
+    d = [l for l in sr.decode(rec, ["cc1"], ["usb_power_delivery:cc1=cc1"], "usb_power_delivery")
+         if l.startswith(("H:", "CRC", "Bad", "No EOP", "(r"))]
+    return (["H:0041", "(r2) SNK[0]: GOOD CRC", "CRC:a8bb6cbb", "H:1161", "(r2) SRC[0]: SOURCE CAP",
+             "CRC:f2c9b593", "H:1082", "(r3) SNK[0]: REQUEST", "CRC:89ae7d99"], d)
+
+
+# --------------------------------------------------------------------------- USB
+def _usb(low, brd, mhz):
+    from oracles.usb import run_usb_tx
+    pk = [(0xC3, bytes([0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00]), True), (0xD2, b"", False),
+          (0x4B, bytes(range(0xF0, 0x100)) + b"\xff" * 7, True), (0x69, bytes([0x81, 0x58]), False),
+          (0xC3, b"", True)]
+    rec = run_usb_tx(brd, low, pk)
+    sig = "low-speed" if low else "full-speed"
+    got = [l for l in sr.decode(rec, ["dp", "dm"], ["usb_signalling:dp=dp:dm=dm:signalling=" + sig,
+                                                     "usb_packet"], "usb_packet", clock_mhz=mhz)
+           if l.startswith(("DATA", "ACK", "IN ")) or "ERROR" in l]
+    ev = sr.decode(rec, ["dp", "dm"], ["usb_signalling:dp=dp:dm=dm:signalling=" + sig],
+                   "usb_signalling=sop:eop:error", clock_mhz=mhz)
+    want = ["DATA0 [ 80 06 00 01 00 00 40 00 ]", "ACK",
+            "DATA1 [ " + " ".join("%02X" % b for b in pk[2][1]) + " ]", "IN ADDR 1 EP 1", "DATA0 [ ]"]
+    return want + ["SOP", "EOP"] * 5, got + ev
+
+
+@case("USB full speed (36 MHz): SETUP data, ACK, stuffed DATA1, IN token, zero-length DATA0", "usb_signalling, usb_packet")
+def _():
+    return _usb(0, 3, 36.0)
+
+
+@case("USB low speed (36 MHz): the same five packets", "usb_signalling, usb_packet")
+def _():
+    return _usb(1, 24, 36.0)
+
+
+# --------------------------------------------------------------------------- 10BASE-T
+@case("10BASE-T at 20 MHz: three UDP frames; Wireshark checks FCS, IPv4 and UDP checksums", "Wireshark (tshark)")
+def _():
+    import shutil
+    from oracles.eth import udp_frame, decode_10baset, check_with_tshark, run_eth10
+    if not shutil.which("tshark"):
+        raise RuntimeError("tshark not installed (apt install tshark)")
+    frames = [udp_frame(b"LOOM says hello over 10BASE-T"), udp_frame(bytes(range(200))),
+              udp_frame(b"odd length" * 3 + b"!")]
+    rec = run_eth10(2, frames)
+    got = decode_10baset(rec.changes, 2, 20)["frames"]
+    same = [g["frame"] for g in got] == frames
+    return ["udp"] * 3 + ["bytes as sent"], check_with_tshark(got) + ["bytes as sent" if same else "bytes differ"]
+
+
 def main(argv):
     if not sr.available():
         print("sigrok-cli not found (apt install sigrok-cli)")
@@ -479,10 +597,10 @@ def main(argv):
         fails += not ok
         rows.append((name, dec, "pass" if ok else "FAIL", note))
         print(f"{'pass' if ok else 'FAIL'}  {name}  [{dec}]  {note}")
-    print(f"{len(rows) - fails} / {len(rows)} agree with sigrok")
+    print(f"{len(rows) - fails} / {len(rows)} agree with the independent decoders")
     if "--md" in argv:
         with open(argv[argv.index("--md") + 1], "w") as f:
-            f.write("| Check | sigrok decoder | Result |\n|---|---|---|\n")
+            f.write("| Check | Independent decoder | Result |\n|---|---|---|\n")
             for name, dec, res, note in rows:
                 f.write(f"| {name} | `{dec}` | {res}{' ' + note if note else ''} |\n")
             f.write(f"\n{len(rows) - fails} of {len(rows)} agree.\n")

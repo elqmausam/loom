@@ -17,35 +17,41 @@ def available():
     return shutil.which("sigrok-cli") is not None
 
 
-def write_vcd(rec, names, path, invert=()):
+def write_vcd(rec, names, path, invert=(), ps_per_cycle=None):
     """rec: a loom.devices.Recorder; names: one VCD signal name per recorded pin.
-    Times are in ns. invert: names whose level is flipped (an inverting line driver)."""
+    Times are in ns (NS per cycle), or in ps with ps_per_cycle for another clock.
+    invert: names whose level is flipped (an inverting line driver)."""
     ids = [chr(33 + i) for i in range(len(names))]
+    step = ps_per_cycle or NS
     with open(path, "w") as f:
-        f.write("$timescale 1 ns $end\n$scope module loom $end\n")
+        f.write("$timescale 1 %s $end\n$scope module loom $end\n" % ("ps" if ps_per_cycle else "ns"))
         for i, n in zip(ids, names):
             f.write(f"$var wire 1 {i} {n} $end\n")
         f.write("$upscope $end\n$enddefinitions $end\n")
         last = None
         for c, v in rec.changes:
             v = tuple(x ^ (1 if n in invert else 0) for x, n in zip(v, names))
-            f.write(f"#{c * NS}\n")
+            f.write(f"#{c * step}\n")
             for k, (i, x) in enumerate(zip(ids, v)):
                 if last is None or last[k] != x:
                     f.write(f"{x}{i}\n")
             last = v
-        f.write(f"#{(rec.changes[-1][0] + 100000) * NS}\n")
+        f.write(f"#{(rec.changes[-1][0] + 100000) * step}\n")
 
 
-def decode(rec, names, decoders, annotations, downsample=30, invert=()):
+def decode(rec, names, decoders, annotations, downsample=30, invert=(), clock_mhz=None):
     """Run sigrok-cli on the recording. decoders: list of -P specs, stacked in order
     (e.g. ["uart:rx=rx:baudrate=9600", "midi"]). annotations: the -A spec.
     downsample: VCD samples per sigrok sample (30 -> one sample per LOOM cycle).
+    clock_mhz: the chip clock, when it is not 33.3 MHz (one sample per cycle at that clock).
     Returns the annotation lines with the decoder prefix removed."""
     d = tempfile.mkdtemp()
     try:
         p = os.path.join(d, "w.vcd")
-        write_vcd(rec, names, p, invert)
+        ps = round(1e6 / clock_mhz) if clock_mhz else None
+        if ps:
+            downsample = ps
+        write_vcd(rec, names, p, invert, ps_per_cycle=ps)
         cmd = ["sigrok-cli", "-i", p, "-I", f"vcd:downsample={downsample}",
                "-P", ",".join(decoders), "-A", annotations]
         # sigrok-cli runs its decoders in its own embedded Python. A PYTHONHOME or PYTHONPATH

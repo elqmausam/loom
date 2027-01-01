@@ -19,12 +19,12 @@ play them back exactly.
 Programs (512 x 32-bit words) are loaded over an SPI host port. Threads talk to the host and to
 each other through small FIFOs. See `docs/architecture.md` and `docs/isa.md` in the repository
 for the architecture and the full instruction set; `sw/` holds the assembler, the cycle-exact
-Python model and example programs (UART, SPI, I2C, USB-style line coding, CRC, four protocols at
-once).
+Python model and 40 example protocols (UART, SPI, I2C, USB full and low speed, 10BASE-T Ethernet,
+CAN, MDIO, HDMI-CEC, USB Power Delivery and more, plus four protocols at once).
 
 ## How to test
 
-Clock the design at up to 33.3 MHz (the build target) and drive the host SPI port (mode 0, SCK up
+Clock the design at up to 48 MHz (the build target; the examples use 33.3 MHz) and drive the host SPI port (mode 0, SCK up
 to clk/10) from the demo board's RP2350:
 
 1. `01 00 00 <words>`: write the program, assembled with `python3 -m loom.asm prog.s --json p.json`.
@@ -50,7 +50,9 @@ input (`quadrature.s`, `ui[4]`, `ui[5]`). Debug and target modes: SWD host (`swd
 HC-SR04 (`sr04.s`, TRIG `uo_out[2]`, ECHO `ui[6]`), RC5 and Sony SIRC infrared (`rc5.s`,
 `sirc.s`, `uo_out[5]`), four servos (`servo.s`, `uo_out[1..4]`). From the held-out draw: DSI (`dsi.s`, `uio[2]`), I²S
 (`i2s.s`, SCK/WS/SD `uo_out[2..4]`), SD card in SD mode (`sdcard.s`, CLK `uo_out[2]`, CMD
-`uio[0]`), AVR PDI (`avr_pdi.s`, PDI_CLK `uo_out[2]`, PDI_DATA `uio[0]`). `test/test.py` shows the whole host sequence, and
+`uio[0]`), AVR PDI (`avr_pdi.s`, PDI_CLK `uo_out[2]`, PDI_DATA `uio[0]`). 10BASE-T transmit
+(`eth10_tx.s`, TD+ `uo_out[4]`, TD− `uo_out[5]`, clock 20 or 40 MHz). USB transmit (`usb_tx.s`,
+D+ `uio[0]`, D− `uio[1]`; full speed at 36 or 48 MHz, low speed at any clock). `test/test.py` shows the whole host sequence, and
 `host/loom_board.py` does the same from the demo board's RP2350 in MicroPython.
 
 ## External hardware

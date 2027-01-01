@@ -63,6 +63,8 @@ CFG_NAMES = {"PINS": 0, "BRD": 1, "MODE": 2, "POLY_LO": 3, "POLY_HI": 4,
 M_MSB, M_CLK, M_CPOL, M_CPHA = 1 << 0, 1 << 1, 1 << 2, 1 << 3
 M_CODE_SHIFT, M_STUFF_SHIFT, M_K_SHIFT = 4, 6, 8
 M_CRC, M_ODD, M_ODC, M_STRETCH, M_INV = 1 << 11, 1 << 12, 1 << 13, 1 << 14, 1 << 15
+M_DIFF = M_CPOL   # unclocked modes: the clock pin carries the complement of the data pin
+M_EOP = M_CPHA    # with DIFF: a USB end of packet (SE0, SE0, J) after the last queued word
 CODE_NRZ, CODE_NRZI, CODE_MAN = 0, 1, 2
 STUFF_OFF, STUFF_ONES, STUFF_EQUAL = 0, 1, 2
 

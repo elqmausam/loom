@@ -12,7 +12,7 @@ module tb_lcu;
                    .clvl(o_clvl), .cod(o_cod), .en(ov_en), .out(ov_out), .oe(ov_oe));
     wire active, hold_v, done_v, buf_v, stuff_err, overrun, rxcont;
     wire [15:0] done_word, rx_buf; wire [31:0] crc;
-    loom_lcu dut(.clk(clk), .rst_n(rst_n), .cfg_we(cfg_we), .cfg_idx(cfg_idx), .cfg_d(cfg_d),
+    loom_lcu dut(.clk(clk), .rst_n(rst_n), .cfg_we(cfg_we), .cfg_idx(cfg_idx), .cfg_sel(8'd0), .cfg_d(cfg_d),
         .req(req), .req_kind(req_kind), .req_w(req_w), .req_n(req_n), .take_done(take_done),
         .take_buf(take_buf), .cancel(abort), .sync(sync), .ov_dv(o_dv), .ov_dpin(o_dpin), .ov_dlvl(o_dlvl), .ov_dod(o_dod),
         .ov_cv(o_cv), .ov_cpin(o_cpin), .ov_clvl(o_clvl), .ov_cod(o_cod),

@@ -23,7 +23,7 @@ PREDEF = {
     # CFG indices and GETS indices
     **isa.CFG_NAMES, **isa.GETS_NAMES,
     # MODE bits
-    "MSB": isa.M_MSB, "CLK": isa.M_CLK, "CPOL": isa.M_CPOL, "CPHA": isa.M_CPHA,
+    "MSB": isa.M_MSB, "CLK": isa.M_CLK, "CPOL": isa.M_CPOL, "CPHA": isa.M_CPHA, "DIFF": isa.M_DIFF, "EOP": isa.M_EOP,
     "NRZ": 0, "NRZI": isa.CODE_NRZI << isa.M_CODE_SHIFT, "MANCH": isa.CODE_MAN << isa.M_CODE_SHIFT,
     "STUFF_ONES": isa.STUFF_ONES << isa.M_STUFF_SHIFT,
     "STUFF_EQUAL": isa.STUFF_EQUAL << isa.M_STUFF_SHIFT,

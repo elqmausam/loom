@@ -1,7 +1,7 @@
 name: oracles
 
-# Checks LOOM's protocol programs with sigrok's protocol decoders (libsigrokdecode), which
-# this project did not write. See sw/oracles/.
+# Checks LOOM's protocol programs with decoders this project did not write: sigrok's protocol
+# decoders (libsigrokdecode) and, for 10BASE-T, Wireshark's dissectors (tshark). See sw/oracles/.
 on: [push, workflow_dispatch]
 
 jobs:
@@ -9,9 +9,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install sigrok-cli and pytest
-        run: sudo apt-get update && sudo apt-get install -y sigrok-cli python3-pytest
-      - name: sigrok decodes every protocol it knows
+      - name: Install sigrok-cli, tshark, scapy and pytest
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y sigrok-cli tshark python3-scapy python3-pytest
+      - name: sigrok and Wireshark decode every protocol they know
         working-directory: sw
         run: python3 -m oracles.check_all --md oracles.md
       - name: Report

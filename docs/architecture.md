@@ -7,7 +7,7 @@ exactly predictable timing. A line-coding unit does the bit-level work that firm
 for, and a capture-and-replay engine records unknown signals so that firmware can study them,
 replay them, or answer them.
 
-Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 33.3 MHz build target (meets timing at the slow corner, 1.08 V / 125 °C).
+Target: Tiny Tapeout, IHP SG13G2 130 nm (CMOS5L), 8×4 tiles (1.225 mm²), 48 MHz build target (20.8 ns, meets timing at the slow corner, 1.08 V / 125 °C).
 
 ## 1. Design goals
 
@@ -37,7 +37,7 @@ better: [pio_comparison.md](pio_comparison.md).
 
 Why a barrel: four threads take turns in one pipeline, one instruction each per four cycles,
 always. With no stalls and no hazard logic, a thread's timing is exactly what its program says
-(8.3 MIPS per thread at the 33.3 MHz build clock), no matter what the other threads do. That turns concurrency from
+(12 MIPS per thread at the 48 MHz build clock), no matter what the other threads do. That turns concurrency from
 a timing risk into a guarantee.
 
 ## 3. Pins
@@ -110,9 +110,11 @@ This is what lets firmware describe a protocol and hardware keep up with it.
 - **Clock stretching:** in open-drain clocked mode the LCU waits for the clock to actually go
   high, so I2C targets can stretch it.
 
-10BASE-T needs 20 MHz half-bits, which would need a clock of at least 60 MHz. The hardened chip is
-rated for 33.3 MHz at the slow corner, so Ethernet is out of reach on this tapeout; the Manchester
-line code and CRC-32 remain useful for slower protocols.
+10BASE-T needs 50 ns half bits. Up to v1.6 the shortest bit was 4 cycles, so a 10 Mbit/s
+Manchester bit needed exactly 40 MHz. v1.7 lowers the minimum to 2 cycles and adds `DIFF`
+(the clock pin carries the complement of the data pin), so a 20 MHz clock gives a one-cycle
+half bit on a proper differential pair: `eth10_tx.s` sends 10BASE-T frames at 20 MHz on any
+chip, or at 40 MHz. Receive is not done.
 
 ## 7. Capture and replay
 
@@ -148,9 +150,11 @@ with a synchronised handshake into the core:
 Early synthesis with the IHP SG13G2 cell library (`synth/area_report.md`) gives 0.31 mm² of
 standard cells plus 0.16 mm² of SRAM, 0.47 mm² in all, for 4 threads. That uses about 51% of the
 cell area that fits in an 8x4 tile at 60% density. 8 threads would need 90%, leaving no margin. **LOOM has 4
-threads.** After layout the chip meets timing at 33.3 MHz (30 ns) at every corner, with 1.6 ns of setup slack
-at the slow corner (1.08 V, 125 °C) and 12.3 ns at the typical corner. The worst paths start at the
-program SRAM, which takes 6.8 ns from clock to data at the slow corner. See `synth/area_report.md`.
+threads.** After layout the chip meets timing at 48 MHz (20.8 ns) at every corner, with 0.52 ns of setup slack
+at the slow corner (1.08 V, 125 °C) and 8.0 ns at the typical corner. Instructions are fetched two
+cycles ahead, so the program SRAM (6.8 ns from clock to data at the slow corner) is off the
+critical path; the worst path runs from a line-coding unit's settings register to its CRC
+register. See `synth/area_report.md`.
 
 ## 10. Verification plan
 

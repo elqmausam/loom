@@ -2,7 +2,8 @@
 // pins, capture and replay.  Everything except the host SPI port.
 //
 // Cycle-exact with class Loom in sw/loom/model.py (see docs/isa.md for the rules):
-//   * thread t executes in cycles c with c mod 4 == t; its instruction was fetched in c-1
+//   * thread t executes in cycles c with c mod 4 == t; its instruction was fetched in c-2 and
+//     registered, with its two source registers, at the end of c-1
 //   * register writes land in c+1 (no thread reads its registers again before c+4)
 //   * every pin output is computed from registers, so what is decided in cycle c is on the
 //     pins in cycle c+1
@@ -79,10 +80,12 @@ module loom_core (
         if (!rst_n) cyc <= 32'd0; else cyc <= cyc + 32'd1;
 
     // ------------------------------------------------------------------ input synchroniser
-    reg [19:0] s1, s2;
+    // stored complemented so that they reset to 0 (see loom_lcu.v, brd_x)
+    reg [19:0] s1_n, s2_n;
+    wire [19:0] s1 = ~s1_n, s2 = ~s2_n;
     always @(posedge clk or negedge rst_n)
-        if (!rst_n) begin s1 <= 20'hFFFFF; s2 <= 20'hFFFFF; end
-        else begin s1 <= pin_in; s2 <= s1; end
+        if (!rst_n) begin s1_n <= 20'd0; s2_n <= 20'd0; end
+        else begin s1_n <= ~pin_in; s2_n <= s1_n; end
     wire [19:0] s = s2;                       // = pin levels of cycle c-2
 
     // ------------------------------------------------------------------ thread state
@@ -97,11 +100,48 @@ module loom_core (
     assign dbg_r_val = regs[dbg_r_idx];
 
     // ------------------------------------------------------------------ program memory
-    wire [1:0]  ft = t + 2'd1;                // thread that executes next cycle
-    wire [31:0] insn;
-    loom_sram pmem (.clk(clk), .en(1'b1), .we(h_pw_we), .addr((h_pw_we | h_pr_re) ? h_pw_a : pc[ft]),
-                    .din(h_pw_d), .bm(32'hFFFF_FFFF), .dout(insn));
-    assign h_p_q = insn;
+    // Fetch runs two cycles ahead of execute. In cycle c-2 the SRAM reads the instruction of the
+    // thread that executes in cycle c; in cycle c-1 it is on the SRAM output, the two source
+    // registers are read with it, and both are registered for cycle c. This keeps the SRAM's
+    // clock-to-data time (6.8 ns at the slow corner) and the register-file read out of the
+    // execute cycle. It is invisible from outside: a thread's pc is final one cycle after its
+    // slot and its registers two cycles after, both before the next fetch (see docs/isa.md).
+    wire [1:0]  ft  = t + 2'd1;               // thread that executes next cycle
+    wire [1:0]  ft2 = t + 2'd2;               // thread that executes the cycle after
+    wire [31:0] p_q;
+    loom_sram pmem (.clk(clk), .en(1'b1), .we(h_pw_we), .addr((h_pw_we | h_pr_re) ? h_pw_a : pc[ft2]),
+                    .din(h_pw_d), .bm(32'hFFFF_FFFF), .dout(p_q));
+    assign h_p_q = p_q;
+    // The executing thread's own state, selected one cycle early from the arrays (for the
+    // thread that executes next cycle) so the execute cycle doesn't start with a 4-way select
+    // driven by the thread counter. Only that thread's own slot and the host write these
+    // arrays, and the thread's own write lands before this select, so the copy always equals
+    // the array entry; host writes in the selecting cycle are applied to the copy too.
+    reg  [8:0]  c_pc, c_link;
+    reg  [15:0] c_timer;
+    reg  [16:0] c_dly;
+    reg         c_run, c_halt, c_issued;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) begin
+            c_pc <= 9'd0; c_link <= 9'd0; c_timer <= 16'd0; c_dly <= 17'd0;
+            c_run <= 1'b0; c_halt <= 1'b0; c_issued <= 1'b0;
+        end else begin
+            c_pc     <= (h_pc_we && h_pc_t == ft) ? h_pc : pc[ft];
+            c_link   <= link[ft];
+            c_timer  <= timer[ft];
+            c_dly    <= dly[ft];
+            c_issued <= issued[ft];
+            c_run    <= h_stop[ft] ? 1'b0 : (h_start[ft] ? 1'b1 : run_r[ft]);
+            c_halt   <= h_start[ft] ? 1'b0 : halt_r[ft];
+        end
+    // two read ports: register-form ALU ops (0x10-0x17) never read r[a] (a is their
+    // destination), so port A reads rt for them
+    wire [2:0]  p_pa = (p_q[31:29] == 3'b010) ? p_q[2:0] : p_q[21:19];
+    reg  [31:0] insn;
+    reg  [15:0] ra, rb;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) begin insn <= 32'd0; ra <= 16'd0; rb <= 16'd0; end
+        else begin insn <= p_q; ra <= regs[{ft, p_pa}]; rb <= regs[{ft, p_q[18:16]}]; end
 
     // ------------------------------------------------------------------ data memory
     reg        dm_en, dm_we;
@@ -149,21 +189,13 @@ module loom_core (
     wire [19:0] ov_en [0:3];
     wire [19:0] ov_out[0:3];
     wire [19:0] ov_oe [0:3];
-    // thread -> LCU config writes, requests and cancels reach the LCU one cycle later; only one
-    // thread acts per cycle, so one register set serves all four LCUs
+    // thread -> LCU config writes, requests and cancels reach the LCU one cycle later. Each LCU
+    // has its own copy of the registered word, index and length: one shared copy has to drive
+    // all four LCUs across the chip, and that long wire was the slowest path after layout.
     reg  [3:0]  a_cfg_we, a_req, a_cancel;
-    reg  [2:0]  a_cfg_idx;
-    reg  [15:0] a_cfg_d, a_req_w;
-    reg  [1:0]  a_req_kind;
-    reg  [4:0]  a_req_n;
     always @(posedge clk or negedge rst_n)
-        if (!rst_n) begin
-            a_cfg_we <= 4'd0; a_req <= 4'd0; a_cancel <= 4'd0; a_cfg_idx <= 3'd0;
-            a_cfg_d <= 16'd0; a_req_w <= 16'd0; a_req_kind <= 2'd0; a_req_n <= 5'd0;
-        end else begin
-            a_cfg_we <= l_cfg_we; a_req <= l_req; a_cancel <= l_cancel; a_cfg_idx <= l_cfg_idx;
-            a_cfg_d <= l_cfg_d; a_req_w <= l_req_w; a_req_kind <= l_req_kind; a_req_n <= l_req_n;
-        end
+        if (!rst_n) begin a_cfg_we <= 4'd0; a_req <= 4'd0; a_cancel <= 4'd0; end
+        else begin a_cfg_we <= l_cfg_we; a_req <= l_req; a_cancel <= l_cancel; end
     wire [3:0]  l_active, l_hold, l_done_v, l_buf_v, l_serr, l_ovr, l_rxcont;
     wire [15:0] l_done_w [0:3];
     wire [15:0] l_buf    [0:3];
@@ -171,8 +203,23 @@ module loom_core (
     generate for (gi = 0; gi < 4; gi = gi + 1) begin : lcu
         wire dv, dlvl, dod, cv, clvl, cod;
         wire [4:0] dpin, cpin;
+        reg [2:0]  a_cfg_idx;
+        reg [7:0]  a_cfg_sel;              // which setting is written next cycle, one-hot
+        reg [15:0] a_cfg_d, a_req_w;
+        reg [1:0]  a_req_kind;
+        reg [4:0]  a_req_n;
+        always @(posedge clk or negedge rst_n)
+            if (!rst_n) begin
+                a_cfg_idx <= 3'd0; a_cfg_sel <= 8'd0; a_cfg_d <= 16'd0; a_req_w <= 16'd0; a_req_kind <= 2'd0; a_req_n <= 5'd0;
+            end else begin
+                // loaded only when this LCU is addressed: the LCU reads them only then, and
+                // the different enables stop synthesis from merging the four copies into one
+                a_cfg_sel <= l_cfg_we[gi] ? (8'd1 << l_cfg_idx) : 8'd0;
+                if (l_cfg_we[gi]) begin a_cfg_idx <= l_cfg_idx; a_cfg_d <= l_cfg_d; end
+                if (l_req[gi]) begin a_req_w <= l_req_w; a_req_kind <= l_req_kind; a_req_n <= l_req_n; end
+            end
         loom_lcu #(.REG_IN(0)) u (.clk(clk), .rst_n(rst_n),
-            .cfg_we(a_cfg_we[gi]), .cfg_idx(a_cfg_idx), .cfg_d(a_cfg_d),
+            .cfg_we(a_cfg_we[gi]), .cfg_idx(a_cfg_idx), .cfg_sel(a_cfg_sel), .cfg_d(a_cfg_d),
             .req(a_req[gi]), .req_kind(a_req_kind), .req_w(a_req_w), .req_n(a_req_n),
             .take_done(l_take_done[gi]), .take_buf(l_take_buf[gi]), .cancel(a_cancel[gi]),
             .sync(s), .ov_dv(dv), .ov_dpin(dpin), .ov_dlvl(dlvl), .ov_dod(dod),
@@ -205,15 +252,11 @@ module loom_core (
     wire [31:0] w = insn;
     wire [5:0]  op = w[31:26];
     wire [3:0]  dfield = w[25:22];
-    wire [2:0]  fa = w[21:19], fb = w[18:16];
+    wire [2:0]  fa = w[21:19];
+    wire        _unused_fb = &{1'b0, w[18:16]};   // rb was read with the fetch
     wire [15:0] imm = w[15:0];
     wire [8:0]  tgt = imm[8:0];
-    // two read ports: register-form ALU ops (0x10-0x17) never read r[a] (a is their
-    // destination), so port A reads rt for them
-    wire [2:0]  pa = (op[5:3] == 3'b010) ? imm[2:0] : fa;
-    wire [15:0] ra = regs[{t, pa}];
-    wire [15:0] rb = regs[{t, fb}];
-    wire [15:0] rt = ra;
+    wire [15:0] rt = ra;                      // ra, rb: read in the fetch stage, above
     wire        l_busy = l_active[t] | l_hold[t];
 
     function pin_level(input [19:0] v, input [4:0] i);
@@ -285,9 +328,9 @@ module loom_core (
 
     always @* begin
         // ---- defaults
-        ex_v = 1'b0; done = 1'b0; npc = pc[t]; n_link = link[t];
-        n_timer = timer[t]; n_dly = dly[t]; extra = 17'd0;
-        n_run = run_r[t]; n_halt = halt_r[t]; n_issued = issued[t];
+        ex_v = 1'b0; done = 1'b0; npc = c_pc; n_link = c_link;
+        n_timer = c_timer; n_dly = c_dly; extra = 17'd0;
+        n_run = c_run; n_halt = c_halt; n_issued = c_issued;
         rw_v = 1'b0; rw_ldm = 1'b0; rw_half = 1'b0; rw_val = 16'd0;
         n_out = out_r; n_oe = oe_r; n_events = events;
         gmask = 36'd0; y = 16'd0; gv = 16'd0; wmask = 17'd0; gsh = 36'd0; gs32 = 32'd0; timeout = 1'b0; cond = 1'b0; qi = 3'd0; maddr = 9'd0;
@@ -303,21 +346,21 @@ module loom_core (
         n_pl_buf = pl_buf; e = 32'd0; pdly = 16'd0; apply = 1'b0;
 
         // ---- Loom.exec_slot()
-        if (run_r[t] && !halt_r[t]) begin
-            if (timer[t] != 16'd0) n_timer = timer[t] - 16'd1;
-            if (dly[t] != 17'd0) begin
-                n_dly = dly[t] - 17'd1;
+        if (c_run && !c_halt) begin
+            if (c_timer != 16'd0) n_timer = c_timer - 16'd1;
+            if (c_dly != 17'd0) begin
+                n_dly = c_dly - 17'd1;
             end else begin
                 ex_v = 1'b1;
-                npc = pc[t] + 9'd1;
+                npc = c_pc + 9'd1;
                 done = 1'b1;
                 // ---- Loom.execute()
                 case (op)
                     HALT: begin n_halt = 1'b1; n_run = 1'b0; end
                     LI:   begin rw_v = 1'b1; rw_val = imm; end
                     JMP:  npc = tgt;
-                    CALL: begin n_link = pc[t] + 9'd1; npc = tgt; end
-                    RET:  npc = link[t];
+                    CALL: begin n_link = c_pc + 9'd1; npc = tgt; end
+                    RET:  npc = c_link;
                     DJNZ: begin
                         rw_v = 1'b1; rw_val = ra - 16'd1;
                         if (ra - 16'd1 != 16'd0) npc = tgt;
@@ -402,14 +445,14 @@ module loom_core (
                                 done = 1'b0;
                                 if (!l_busy) begin l_req[t] = 1'b1; l_req_kind = 2'd1; end
                             end
-                        end else if (issued[t] && !l_busy && l_done_v[t]) begin
+                        end else if (c_issued && !l_busy && l_done_v[t]) begin
                             rw_v = 1'b1; rw_val = l_done_w[t]; l_take_done[t] = 1'b1;
                             n_issued = 1'b0;
                         end else if (timeout) begin
                             l_cancel[t] = 1'b1; n_issued = 1'b0;
                         end else begin
                             done = 1'b0;
-                            if (!issued[t] && !l_busy) begin
+                            if (!c_issued && !l_busy) begin
                                 l_req[t] = 1'b1;
                                 l_req_kind = (op == RX) ? 2'd1 : 2'd2;
                                 l_req_w = (op == TRX) ? rb : 16'd0;
@@ -484,7 +527,7 @@ module loom_core (
                     end
                 endcase
                 if (done) n_dly = {13'd0, dfield} + extra;
-                else npc = pc[t];
+                else npc = c_pc;
             end
         end
 
@@ -553,7 +596,7 @@ module loom_core (
     assign ev_out = events;
     assign dbg_pc = pc[dbg_pc_t];
     assign dbg_ex_t = t;
-    assign dbg_ex_pc = pc[t];
+    assign dbg_ex_pc = c_pc;
     assign dbg_ex_done = done;
 
     // ------------------------------------------------------------------ registers

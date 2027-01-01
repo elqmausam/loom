@@ -24,7 +24,7 @@ PY
 }
 C=core_isolation.sby; L=lcu_tx_timing.sby
 mutate $C loom_core.v "another thread's halt flag gates execution" \
-  "if (run_r[t] && !halt_r[t]) begin" "if (run_r[t] && !halt_r[t + 2'd1]) begin"
+  "c_halt   <= h_start[ft] ? 1'b0 : halt_r[ft];" "c_halt   <= h_start[ft] ? 1'b0 : halt_r[ft + 2'd1];"
 mutate $C loom_core.v "a thread's pc written in the next thread's slot" \
   "pc[t] <= npc;" "pc[t + 2'd1] <= npc;"
 mutate $C loom_core.v "write-back tagged with the wrong thread" \
@@ -39,6 +39,14 @@ mutate $L loom_lcu.v "last bit dropped" \
   "end else if (n_txi >= n_n && !due(stuffm, K, n_tx_run)) begin" \
   "end else if (n_txi + 5'd1 >= n_n && !due(stuffm, K, n_tx_run)) begin"
 mutate $L loom_lcu.v "BRD clamp wrong (minimum 3)" \
-  "3'd1: n_brd = (d_cfg_d < 16'd4) ? 16'd4 : d_cfg_d;" "3'd1: n_brd = (d_cfg_d < 16'd3) ? 16'd3 : d_cfg_d;"
+  "if (d_sel[1]) n_brd = (d_cfg_d < 16'd2) ? 16'd2 : d_cfg_d;" "if (d_sel[1]) n_brd = (d_cfg_d < 16'd3) ? 16'd3 : d_cfg_d;"
+mutate $L loom_lcu.v "differential pin not inverted" \
+  "n_ov_clvl = (n_kind == EOPK && !sym) ? 1'b0 : ~(sym ^ inv);" "n_ov_clvl = (n_kind == EOPK && !sym) ? 1'b0 : (sym ^ inv);"
+mutate $L loom_lcu.v "differential pin also driven without DIFF" \
+  "if (sym_v && !clocked && n_mode[2] && ck < 5'd20) begin" "if (sym_v && !clocked && ck < 5'd20) begin"
+mutate $L loom_lcu.v "end of packet drives J instead of SE0" \
+  "n_ov_dlvl = (n_kind == EOPK && !sym) ? 1'b0 : sym ^ inv;" "n_ov_dlvl = sym ^ inv;"
+mutate $L loom_lcu.v "end of packet only one bit of SE0" \
+  "n_hold_v = 1'b1; n_hold_kind = EOPK; n_hold_w = 16'd4; n_hold_n = 5'd3;" "n_hold_v = 1'b1; n_hold_kind = EOPK; n_hold_w = 16'd2; n_hold_n = 5'd2;"
 rm -rf mut
 echo "$pass of $total planted bugs caught"

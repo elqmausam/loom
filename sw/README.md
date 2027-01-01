@@ -19,10 +19,18 @@ examples/        uart.s  spi.s  i2c.s  crc.s  usb_phy.s  bridge.s (4 protocols a
                  spi_target.s  sbus.s  midi.s  dali.s  sent.s  sdi12.s  rc5.s  sirc.s
                  dht22.s  sr04.s  servo.s
                  from the held-out draw: dsi.s  i2s.s  sdcard.s  avr_pdi.s
-oracles/         sigrok's decoders as independent checkers: check_all.py (python3 -m
-                 oracles.check_all), sigrok.py (VCD bridge), decoders/ (two fixed sigrok
-                 decoders), held_out.md and draw_held_out.py (the random draw)
-tests/           209 tests (test_oracles.py is skipped without sigrok-cli)
+                 needed small chip changes (v1.7): eth10_tx.s (10BASE-T transmit),
+                 usb_tx.s (USB full and low speed transmit)
+                 seven more in v1.7: nes.s  tdm.s  mdio.s  microwire.s  cec.s  rc6.s
+                 usb_pd.s (USB Power Delivery on CC)
+oracles/         independent checkers: check_all.py (python3 -m oracles.check_all), sigrok.py
+                 (VCD bridge to sigrok's decoders), decoders/ (two fixed sigrok decoders),
+                 eth.py (10BASE-T decoder from IEEE 802.3 clause 14, Wireshark via tshark),
+                 usb.py (USB packets for sigrok's usb_signalling and usb_packet),
+                 proto5.py (runs of the seven v1.7 protocols, shared with check_all),
+                 held_out.md and draw_held_out.py (the random draw)
+tests/           261 tests (test_oracles.py is skipped without sigrok-cli, test_eth10.py
+                 without scapy)
 ```
 
 Run from this folder:

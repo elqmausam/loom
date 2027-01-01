@@ -1,0 +1,4 @@
+(executable
+ (name loom_tb)
+ (libraries base stdio hardcaml hardcaml_of_verilog)
+ (preprocess (pps ppx_jane)))

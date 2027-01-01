@@ -22,7 +22,7 @@ def rand_cfg(rnd):
     if estart:
         i = rnd.randrange(20)                   # edge start on a real pin
     pins = d | i << 5 | c << 10 | estart << 15
-    brd = rnd.choice([0, 3, 4, 5, 6, 7, 8, 9, 12, 16, 23, rnd.randrange(4, 40)])
+    brd = rnd.choice([0, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 12, 16, 23, rnd.randrange(2, 40)])
     mode = rnd.randrange(65536)
     code = rnd.choice([0, 0, 1, 2, 2, 3])
     mode = (mode & ~(3 << 4)) | code << 4

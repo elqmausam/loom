@@ -4,7 +4,7 @@
 
 SCENARIO is an example program with its reference devices (uart, spi, i2c, bridge, usb, crc, ws2812, onewire, replay,
 nec, wiegand, dshot, dmx512, lin, modbus, can, ps2kbd, quadrature, swd, jtag, i2c_target,
-spi_target, sbus, midi, dali, sent, rc5, sirc, sdi12, dht22, sr04, servo, dsi, i2s, sdcard,
+spi_target, sbus, midi, dali, sent, rc5, sirc, sdi12, dht22, sr04, servo, dsi, i2s, eth10, eth10idle, usbtx, nes, tdm, mdio, microwire, cec, rc6, usbpd, sdcard,
 avr_pdi, usbdrift, events, replay1, capture) or 'random' (random programs, random pin activity, random host traffic).
 
 Files written to OUTDIR:
@@ -296,6 +296,46 @@ def scenario(name, rnd):
         for i in range(6):
             DMEM_INIT[0x100 + i] = rnd.randrange(1 << 32)
         return prog, [], {0: [rnd.choice([16, 32]), 6, 2]}
+    if name == "nes":
+        from loom.devices import NesPad
+        pr = [rnd.randrange(256) for _ in range(4)]
+        return assemble(os.path.join(EX, "nes.s")), [NesPad(14, 15, 8, pr)], {0: [400, 1, 1, 1, 1]}
+    if name == "tdm":
+        for i in range(8):
+            DMEM_INIT[0x100 + i] = rnd.randrange(1 << 32)
+        return assemble(os.path.join(EX, "tdm.s")), [], {0: [rnd.choice([8, 12, 16]), 2, 2]}
+    if name == "mdio":
+        from loom.devices import MdioPhy
+        regs = {i: rnd.randrange(1 << 16) for i in range(8)}
+        cmds = [1 << 5 | 2, 1 << 5 | 3, 0x400 | 1 << 5 | 4, rnd.randrange(1 << 16), 1 << 5 | 4, 3 << 5 | 1]
+        return assemble(os.path.join(EX, "mdio.s")), [MdioPhy(14, 0, 1, regs)], {0: [16] + cmds}
+    if name == "microwire":
+        from loom.devices import Eeprom93C46
+        ee = Eeprom93C46(14, 15, 16, 8, [rnd.randrange(1 << 16) for _ in range(64)], busy_cycles=3000)
+        return assemble(os.path.join(EX, "microwire.s")), [ee], {0: [34, 5, 0x107, 0xBEEF, 7]}
+    if name == "cec":
+        from loom.devices import CecFollower
+        return assemble(os.path.join(EX, "cec.s")), [CecFollower(0, 0)], {0: [0x40 | 1 << 8, 0x04, 0x45]}
+    if name == "rc6":
+        return assemble(os.path.join(EX, "rc6.s")), [], {0: [rnd.randrange(1 << 16), 1]}
+    if name == "usbpd":
+        return assemble(os.path.join(EX, "usb_pd.s")), [], {0: [56, 0x0041, 0x1161, 0x912C, 0x2601]}
+    if name == "usbtx":
+        prog = assemble(os.path.join(EX, "usb_tx.s"))
+        for i in range(20):
+            DMEM_INIT[0x100 + i] = rnd.choice([0xFFFFFFFF, 0x7F7F7F7F, rnd.randrange(1 << 32)])
+        low = rnd.randrange(2)
+        brd = rnd.choice([24, 22]) if low else rnd.choice([3, 4])
+        hdr = [rnd.choice([0xC3, 0x4B]) | rnd.randrange(0, 70) << 8 | 0x8000, 0xD2,
+               0x69 | 2 << 8, 0xC3 | 0x8000, 0x4B | rnd.randrange(1, 9) << 8 | 0x8000]
+        return prog, [], {0: [brd, low] + hdr}
+    if name in ("eth10", "eth10idle"):
+        prog = assemble(os.path.join(EX, "eth10_tx.s"))
+        for i in range(48):
+            DMEM_INIT[0x100 + i] = rnd.randrange(1 << 32)
+        if name == "eth10idle":                 # link pulses only
+            return prog, [], {0: [2]}
+        return prog, [], {0: [rnd.choice([2, 4]), rnd.randrange(60, 190), rnd.randrange(60, 120)]}
     if name == "sdcard":
         prog = assemble(os.path.join(EX, "sdcard.s"))
         seq = [0x8000, 0, 0, 0, 8 | 1 << 8, 0, 0x1AA, 55 | 1 << 8, 0, 0, 41 | 3 << 8, 0x4030, 0,
