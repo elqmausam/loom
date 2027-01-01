@@ -47,6 +47,9 @@ equiv_make gold gate equiv
 hierarchy -top equiv
 # each flip-flop's next state and each output, assuming the flip-flops it reads are equal
 equiv_simple -seq 1
+# the few left (the reset synchroniser, whose flip-flops the netlist separates with hold
+# buffers) need a few more cycles of history
+equiv_simple -seq 3
 # what is left, by induction over all of them together
 equiv_induct -seq 1
-equiv_status
+equiv_status -assert

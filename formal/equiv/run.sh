@@ -13,6 +13,6 @@ elif [ ! -s cells.lib ]; then
   curl -fsSL -o cells.lib "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/$PDK_REV/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p20V_25C.lib"
 fi
 python3 strip_power.py "$1" gate.v
-yosys -q -l equiv.log equiv.ys > /dev/null || true
+yosys -q -l equiv.log equiv.ys > /dev/null 2>&1 || true
 grep -E "^Found [0-9]+ .equiv cells|are proven" equiv.log | tail -2
-grep -q "are proven and 0 are unproven" equiv.log && echo PASS || { echo "not all proven: see equiv.log"; exit 1; }
+grep -qE "Of those cells [0-9]+ are proven and 0 are unproven|Equivalence successfully proven" equiv.log && echo PASS || { echo "not all proven: see equiv.log"; exit 1; }

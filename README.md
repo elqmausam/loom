@@ -17,7 +17,7 @@ built for Tiny Tapeout on IHP 130 nm (SG13CMOS5L), 8×4 tiles.
 | | |
 |---|---|
 | Threads | 4, round-robin, one instruction each every 4 cycles, no stalls between threads |
-| Clock | 36.4 MHz (27.5 ns), met after layout at the slowest corner; about 67 MHz at the typical corner (see below) |
+| Clock | 48 MHz (20.8 ns), met after layout at the slowest corner; about 78 MHz at the typical corner (see below) |
 | Per thread | 8 × 16-bit registers, timer, delay, link register, line-coding unit |
 | Line coding | NRZ, NRZI, Manchester; clocked modes 0–3; differential pairs; open drain with clock stretching; USB/CAN bit stuffing; CRC/LFSR of any polynomial up to 32 bits |
 | Memory | 512 × 32 program SRAM, 512 × 32 data/capture SRAM (IHP macros) |
@@ -232,6 +232,7 @@ output in every cycle, and the chip is tested again on its real pins, before and
 | Line-coding unit vs model, constrained random | 1.5 M cycles, 0 mismatches |
 | Whole core vs model (examples + 150 random programs) | 285 runs (≈21 M cycles), 0 errors, all 62 instructions covered |
 | Second simulator: the RTL in Hardcaml (OCaml) vs the same model | 48 runs (1.18 M cycles), 0 errors |
+| Netlist equivalence: the chip's post-route netlist vs the RTL, formally | 3,567 / 3,567 flip-flops and outputs proven |
 | Formal proofs (SymbiYosys, unbounded) | thread isolation and exact bit timing: both proven |
 | Planted bugs caught | 8 / 8 in simulation, 12 / 12 by the proofs |
 | Mutation testing of the RTL (250 random one-token changes) | 207 / 250 killed; every survivor classified ([verif/mutants.md](verif/mutants.md)) |
@@ -242,19 +243,22 @@ Details, including how the layout was made to route: [docs/verification.md](docs
 
 ### About the clock number
 
-36.4 MHz (a 27.5 ns clock) is the speed LOOM is **guaranteed** to meet: the slowest corner
-(1.08 V, 125 °C), after layout, with +3.8 ns to spare and hold met at every corner. The same run
-gives +12.7 ns of slack at the typical corner (1.2 V, 25 °C), so a typical chip should run at
-about 67 MHz. I quote the slow-corner number because a protocol chip that is only right on a
-good day is not much use. v1.6 was built for 33.3 MHz; v1.7 moved the program SRAM off the
-critical path (instructions are fetched two cycles ahead), and the worst path is now inside a
-line-coding unit (its settings register to its CRC register).
+48 MHz (a 20.8 ns clock) is the speed LOOM is **guaranteed** to meet: the slowest corner
+(1.08 V, 125 °C), after layout, with +0.52 ns to spare and hold met at every corner. The same
+run gives +8.0 ns of slack at the typical corner (1.2 V, 25 °C), so a typical chip should run at
+about 78 MHz. I quote the slow-corner number because a protocol chip that is only right on a
+good day is not much use.
 
-36.4 MHz covers USB full speed at 36 MHz (3 cycles per bit) and 10BASE-T at 20 MHz on every
-chip. 25 ns was tried too: setup passed at the slow corner, but four hold paths at the fast
-corner missed by 25 ps, so 27.5 ns is the build target. The example programs and tests use a
-33.3 MHz reference clock (`info.yaml`), where one bit time can be set in 30 ns steps from 60 ns
-up.
+How it got from 33.3 MHz (v1.6) to 48 MHz: instructions are fetched two cycles ahead, which takes
+the program SRAM off the critical path (27.5 ns); then the layout settings. The build now
+places cells for timing (`PL_TIMING_DRIVEN`), repairs slow edges again after global routing
+(`RUN_POST_GRT_DESIGN_REPAIR`), and buffers any wire over 400 µm. Without those the same RTL
+missed 20.8 ns by 2.3 ns. No signal edge is now slower than the cell library is characterised
+for. 20 ns missed by 0.17 ns, so 20.8 ns is the build target.
+
+48 MHz covers USB full speed at 48 MHz (4 cycles per bit, the standard USB clock) and
+10BASE-T at 40 MHz on every chip. The example programs and tests use a 33.3 MHz reference clock
+(`info.yaml`), where one bit time can be set in 30 ns steps from 60 ns up.
 
 ## Run it yourself
 
@@ -324,7 +328,7 @@ src/      Verilog: tt_um_loom (top), loom_host (SPI), loom_core, loom_lcu, loom_
 sw/       golden model, assembler, reference devices, examples, tests
 host/     MicroPython driver for the demo board
 verif/    RTL-vs-model benches, coverage, regression scripts; hardcaml/: the RTL in Hardcaml (OCaml)
-formal/   SymbiYosys proofs: thread isolation, exact bit timing; equiv/: netlist vs RTL (in progress)
+formal/   SymbiYosys proofs: thread isolation, exact bit timing; equiv/: netlist vs RTL
 test/     cocotb tests through the Tiny Tapeout pins (RTL and gate level)
 docs/     architecture, ISA, verification, datasheet
 synth/    area and timing reports

@@ -21,7 +21,8 @@ each check would have caught. Every number here can be reproduced with the comma
 | Gate level | The same cocotb tests on the hardened netlist (Tiny Tapeout `gl_test`) | pass |
 | Lint | Verilator `-Wall` | clean |
 | Layout | Detailed routing DRC, LVS, Tiny Tapeout precheck | 0 violations; LVS match (27,500 devices, 27,336 nets); precheck pass |
-| Timing | Static timing after layout, 3 corners, 27.5 ns (36.4 MHz) | setup slack +3.8 ns (slow), +12.7 ns (typical), +17.8 ns (fast); hold met at all corners |
+| Timing | Static timing after layout, 3 corners, 20.8 ns (48 MHz) | setup slack +0.52 ns (slow), +8.0 ns (typical), +12.4 ns (fast); hold met at all corners; no edge slower than the library is characterised for |
+| Netlist equivalence | The chip's post-route netlist against the RTL, every flip-flop's next state and every output proven equal (yosys `equiv_*`, `formal/equiv/`) | 3,567 / 3,567 proven |
 
 ## 1. The golden model comes first
 
@@ -363,8 +364,13 @@ order:
    start at the program SRAM, which takes 6.8 ns from clock to data at 1.08 V and 125 °C. At
    30 ns (33.3 MHz) every corner passes. v1.7 fetches instructions two cycles ahead, which takes
    the SRAM off the critical path: at 27.5 ns (36.4 MHz) every corner passes, with +3.8 ns of
-   setup slack at the slow corner. At 25 ns setup still passes (+0.94 ns) but four hold paths
-   at the fast corner miss by up to 25 ps, so 27.5 ns is the build target.
+   setup slack at the slow corner. After layout, though, 2,300 signal edges were slower than
+   the build's 1.0 ns target (36 beyond what the cell library is characterised for), because
+   the build repaired edges only before routing and the 3,400 hold buffers added later. With
+   timing-driven placement, a second repair after global routing and a 400 µm wire limit,
+   20.8 ns (48 MHz) passes at every corner (+0.52 ns at the slow corner) with no edge beyond the
+   library's range; the same RTL missed 20.8 ns by 2.3 ns without them, and 20 ns missed by
+   0.17 ns with them.
 
 Two layout fixes also stayed in: a placement blockage between the two SRAMs, so no logic can be
 trapped in the gap, and a Metal4 routing blockage over both macros. The full history is in
@@ -464,12 +470,6 @@ speed 1.25–1.5 µs). On the RTL it runs as `usbtx` (three seeds, random speed 
 
 - **Formal proofs beyond the two above.** Receive, clocked modes, line codes other than NRZ,
   bit stuffing, capture/replay and the SPI host port are verified in simulation only.
-- **Formal equivalence of the netlist and the RTL.** The netlist is simulated by the
-  gate-level cocotb run; a proof that it is the same circuit is in progress
-  (`formal/equiv/`): 2,568 of 3,496 paired flip-flops and outputs are proven on the chip's
-  27.5 ns netlist and none shown different. The rest depended on registers that reset to 1,
-  which synthesis stored complemented under generated names; the RTL now stores them so that
-  every flip-flop resets to 0, and the check is to be rerun on the next build's netlist.
 - **The SPI host port against the model.** `loom_host.v` is checked by the cocotb tests, not by
   cycle-exact comparison, because the model has no SPI port.
 - **The demo-board script's pin layer.** `host/loom_board.py`'s command encodings are tested
@@ -485,9 +485,7 @@ speed 1.25–1.5 µs). On the RTL it runs as `usbtx` (three seeds, random speed 
   6); the ones they don't are checked only by models written for this project.
 - **Speed limits of the target modes.** The I²C and SPI targets poll their pins in firmware, so
   they are tested to 400 kHz (I²C) and 250 kHz (SPI SCK), not beyond.
-- **Slew and load limits after layout.** The build passes, but at the slow corner 36 pins see
-  a transition above the cell library's characterised maximum (2.51 ns; the worst is 3.5 ns),
-  and 22 outputs drive more than their capacitance limit, 17 of them SRAM data outputs (up to
-  0.114 pF against 0.064 pF). Timing at those pins is extrapolated from the library tables.
-  (The 2,316 slew warnings in the summary are against the build's own, tighter 1.0 ns target.)
+- **SRAM output load.** Ten SRAM data outputs drive more than the macro's 0.064 pF limit (up
+  to 0.094 pF), so timing on those pins is extrapolated from the macro's tables; every other
+  pin is within the library's characterised range.
 - **Silicon and FPGA.** No hardware run yet.

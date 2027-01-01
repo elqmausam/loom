@@ -24,7 +24,7 @@ CAN, MDIO, HDMI-CEC, USB Power Delivery and more, plus four protocols at once).
 
 ## How to test
 
-Clock the design at up to 36.4 MHz (the build target; the examples use 33.3 MHz) and drive the host SPI port (mode 0, SCK up
+Clock the design at up to 48 MHz (the build target; the examples use 33.3 MHz) and drive the host SPI port (mode 0, SCK up
 to clk/10) from the demo board's RP2350:
 
 1. `01 00 00 <words>`: write the program, assembled with `python3 -m loom.asm prog.s --json p.json`.
