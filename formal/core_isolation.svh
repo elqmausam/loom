@@ -47,7 +47,7 @@
         //     instruction (write-back carries the executing thread's number, see above)
         for (fk = 0; fk < 8; fk = fk + 1) begin : f_reg
             always @(posedge clk) if (f_past && $past(rst_n) && rst_n)
-                if (regs[fi * 8 + fk] != $past(regs[fi * 8 + fk]))
+                if (rf_q[16 * (fi * 8 + fk) +: 16] != $past(rf_q[16 * (fi * 8 + fk) +: 16]))
                     assert ($past(wb_v) && $past(wb_idx) == fi * 8 + fk);
         end
     end endgenerate

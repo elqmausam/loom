@@ -1,0 +1,27 @@
+# The latch storage (loom_latch_mem, simulation build) gives the same values as flip-flops
+# written at the end of the cycle, just before every rising clock edge, which is all any reader
+# in LOOM samples. The proof and its assumptions are in loom_latch_mem.v under LOOM_LATCH_EQ.
+[tasks]
+regfile   words32
+fifo4     words4
+fifo2     words2
+
+[options]
+mode prove
+depth 8
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+words32: read -formal -DLOOM_LATCH_EQ loom_latch_mem.v
+words32: chparam -set WORDS 32 -set WIDTH 16 -set AW 5 loom_latch_mem
+words4:  read -formal -DLOOM_LATCH_EQ loom_latch_mem.v
+words4:  chparam -set WORDS 4 -set WIDTH 16 -set AW 2 loom_latch_mem
+words2:  read -formal -DLOOM_LATCH_EQ loom_latch_mem.v
+words2:  chparam -set WORDS 2 -set WIDTH 16 -set AW 1 loom_latch_mem
+prep -top loom_latch_mem
+
+[files]
+../src/loom_latch_mem.v

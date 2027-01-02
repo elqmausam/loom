@@ -14,7 +14,7 @@ each check would have caught. Every number here can be reproduced with the comma
 | Whole core | RTL against the model, every pin output and every executed instruction compared every cycle | 285 runs (≈21 M cycles), 0 errors |
 | Second simulator | The same RTL read into Hardcaml (OCaml) with `hardcaml_of_verilog` and run in Cyclesim, against the same model vectors | 48 runs (28 example scenarios, 20 random programs, 1.18 M cycles), 0 errors |
 | Coverage | Every one of the 62 instructions completes; stalls exercised on every blocking instruction | 0 instructions never executed |
-| Formal proofs | Thread isolation (core) and exact transmit bit timing (LCU), SymbiYosys k-induction, unbounded | both proven; 12 / 12 planted bugs break a proof |
+| Formal proofs | Thread isolation (core), exact transmit bit timing (LCU), and the latch register file and FIFOs reading the same as flip-flops after every cycle, SymbiYosys k-induction, unbounded | all proven; 14 / 14 planted bugs break a proof |
 | Test strength | Planted bugs (mutation tests) | 8 / 8 caught (LCU 3, core 5) |
 | Test strength | Automatic RTL mutation: operators, constants, conditions, against the lockstep runs | 207 / 250 killed (82.8 %); the 43 survivors classified, none hides a bug in a path that is used |
 | Chip top level | cocotb drives the real Tiny Tapeout pins through the SPI host port | 6 / 6 pass on RTL |

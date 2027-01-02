@@ -26,7 +26,8 @@ let circuit src =
   let script =
     String.concat
       ~sep:"\n"
-      [ "read_verilog -DLOOM_BEHAV_SRAM " ^ file "loom_sram.v"
+      [ "read_verilog -DLOOM_FF_STORAGE " ^ file "loom_latch_mem.v"
+      ; "read_verilog -DLOOM_BEHAV_SRAM " ^ file "loom_sram.v"
       ; "read_verilog -DLOOM_BEHAV_SRAM " ^ file "loom_lcu.v"
       ; "read_verilog -DLOOM_BEHAV_SRAM " ^ file "loom_core.v"
       ; "hierarchy -top loom_core"

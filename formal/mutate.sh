@@ -1,6 +1,6 @@
 #!/bin/bash
 # Plant bugs in the RTL and check that each one breaks a formal proof.
-# usage: ./mutate.sh          (about 6 minutes)
+# usage: ./mutate.sh          (about 7 minutes)
 cd "$(dirname "$0")"
 pass=0; total=0
 mutate() {   # proof (sby file), source file, description, text to find, replacement
@@ -14,7 +14,7 @@ assert sys.argv[3] in s, "pattern not found: " + sys.argv[3]
 open(sys.argv[2], "w").write(s.replace(sys.argv[3], sys.argv[4], 1))
 PY
   sed -e "s#../src/$src#mut/$src#" -e 's/^prove: depth .*/prove: depth 16/' $sby > mut/m.sby
-  res=$(sby -f mut/m.sby prove 2>&1 | grep -oE "DONE \((PASS|FAIL|ERROR|UNKNOWN)" | tail -1)
+  res=$(sby -f mut/m.sby ${TASK:-prove} 2>&1 | grep -oE "DONE \((PASS|FAIL|ERROR|UNKNOWN)" | tail -1)
   case "$res" in
     "DONE (FAIL")    echo "caught (counterexample): $name"; pass=$((pass + 1)) ;;
     "DONE (UNKNOWN") echo "caught (proof fails):    $name"; pass=$((pass + 1)) ;;
@@ -48,5 +48,11 @@ mutate $L loom_lcu.v "end of packet drives J instead of SE0" \
   "n_ov_dlvl = (n_kind == EOPK && !sym) ? 1'b0 : sym ^ inv;" "n_ov_dlvl = sym ^ inv;"
 mutate $L loom_lcu.v "end of packet only one bit of SE0" \
   "n_hold_v = 1'b1; n_hold_kind = EOPK; n_hold_w = 16'd4; n_hold_n = 5'd3;" "n_hold_v = 1'b1; n_hold_kind = EOPK; n_hold_w = 16'd2; n_hold_n = 5'd2;"
+# the latch storage against its flip-flop model (the smallest instance, a 2-entry FIFO)
+M=latch_mem_eq.sby
+TASK=fifo2 mutate $M loom_latch_mem.v "latch written from the unregistered address" \
+  "wire en = we_q && wa_q == k;" "wire en = we && wa == k;"
+TASK=fifo2 mutate $M loom_latch_mem.v "latch loads the unregistered data" \
+  "else if (g) v = wd_q;" "else if (g) v = wd;"
 rm -rf mut
 echo "$pass of $total planted bugs caught"

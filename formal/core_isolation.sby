@@ -15,13 +15,14 @@ cover: depth 12
 smtbmc z3
 
 [script]
-read -formal -DLOOM_BEHAV_SRAM loom_lcu.v loom_sram.v loom_core.v
+read -formal -DLOOM_BEHAV_SRAM -DLOOM_FF_STORAGE loom_latch_mem.v loom_lcu.v loom_sram.v loom_core.v
 prep -top loom_core
 cutpoint t:loom_lcu t:loom_sram
 flatten
 opt_clean
 
 [files]
+../src/loom_latch_mem.v
 ../src/loom_lcu.v
 ../src/loom_sram.v
 ../src/loom_core.v

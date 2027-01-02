@@ -51,23 +51,24 @@ module loom_fifo #(parameter DEPTH = 4, AW = 2) (
     output wire        full,
     output wire [2:0]  count
 );
-    // the entries are one flat register (not a Verilog memory), so each is an ordinary
-    // flip-flop with an asynchronous reset under its own name in the netlist
-    reg [16*DEPTH-1:0] m;
+    // the entries are latches (loom_latch_mem): written while the clock is low in the cycle
+    // after the push, read as if they were flip-flops written at the push
+    wire [16*DEPTH-1:0] m;
     reg [AW-1:0] rp;
     reg [2:0]  n;
     wire do_pop = pop && n != 3'd0;
     wire do_push = push && (n != DEPTH[2:0] || do_pop);
     wire [AW-1:0] wp = rp + n[AW-1:0];
+    loom_latch_mem #(.WORDS(DEPTH), .WIDTH(16), .AW(AW)) st (.clk(clk), .rst_n(rst_n),
+        .we(do_push), .wa(wp), .wd(din), .q(m));
     assign head = m[16*rp +: 16];
     assign empty = n == 3'd0;
     assign full = n == DEPTH[2:0];
     assign count = n;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            rp <= {AW{1'b0}}; n <= 3'd0; m <= {16*DEPTH{1'b0}};
+            rp <= {AW{1'b0}}; n <= 3'd0;
         end else begin
-            if (do_push) m[16*wp +: 16] <= din;
             if (do_pop) rp <= rp + 1'b1;
             n <= n + {2'd0, do_push} - {2'd0, do_pop};
         end

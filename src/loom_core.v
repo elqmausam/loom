@@ -94,10 +94,12 @@ module loom_core (
     reg [15:0] timer[0:3];
     reg [16:0] dly  [0:3];
     reg [3:0]  run_r, halt_r, issued;
-    reg [15:0] regs [0:31];
+    // the register file: 32 words in latches (loom_latch_mem); regs(k) reads word k
+    wire [511:0] rf_q;
+    wire [15:0] rf_wd;
     assign running = run_r;
     assign halted = halt_r;
-    assign dbg_r_val = regs[dbg_r_idx];
+    assign dbg_r_val = rf_q[16*dbg_r_idx +: 16];
 
     // ------------------------------------------------------------------ program memory
     // Fetch runs two cycles ahead of execute. In cycle c-2 the SRAM reads the instruction of the
@@ -141,7 +143,7 @@ module loom_core (
     reg  [15:0] ra, rb;
     always @(posedge clk or negedge rst_n)
         if (!rst_n) begin insn <= 32'd0; ra <= 16'd0; rb <= 16'd0; end
-        else begin insn <= p_q; ra <= regs[{ft, p_pa}]; rb <= regs[{ft, p_q[18:16]}]; end
+        else begin insn <= p_q; ra <= rf_q[16*{ft, p_pa} +: 16]; rb <= rf_q[16*{ft, p_q[18:16]} +: 16]; end
 
     // ------------------------------------------------------------------ data memory
     reg        dm_en, dm_we;
@@ -606,7 +608,6 @@ module loom_core (
             for (i = 0; i < 4; i = i + 1) begin
                 pc[i] <= 9'd0; link[i] <= 9'd0; timer[i] <= 16'd0; dly[i] <= 17'd0;
             end
-            for (i = 0; i < 32; i = i + 1) regs[i] <= 16'd0;
             run_r <= 4'd0; halt_r <= 4'd0; issued <= 4'd0;
             out_r <= 20'd0; oe_r <= 20'd0; events <= 8'd0;
             cap_on <= 1'b0; cap_full <= 1'b0; cap_mask <= 16'd0; cap_last <= 16'd0;
@@ -629,7 +630,6 @@ module loom_core (
             // register write-back pipeline
             wb_v <= ex_v && done && rw_v; wb_ldm <= rw_ldm; wb_half <= rw_half;
             wb_idx <= {t, fa}; wb_val <= rw_val;
-            if (wb_v) regs[wb_idx] <= wb_ldm ? (wb_half ? dm_q[31:16] : dm_q[15:0]) : wb_val;
             out_r <= h_pins_we ? h_pins_out : n_out;
             oe_r <= h_pins_we ? h_pins_oe : n_oe;
             events <= (n_events | h_ev_set) & ~h_ev_clr;
@@ -646,5 +646,8 @@ module loom_core (
 `ifdef FORMAL
 `include "core_isolation.svh"
 `endif
+    assign rf_wd = wb_ldm ? (wb_half ? dm_q[31:16] : dm_q[15:0]) : wb_val;
+    loom_latch_mem #(.WORDS(32), .WIDTH(16), .AW(5)) rf (.clk(clk), .rst_n(rst_n),
+        .we(wb_v), .wa(wb_idx), .wd(rf_wd), .q(rf_q));
 endmodule
 `default_nettype wire

@@ -1,11 +1,22 @@
 # Equivalence of the RTL in src/ and a gate-level netlist (gate.v, prepared by run.sh), with
 # yosys's own equivalence passes. See README.md.
 
-# gold: the RTL, flattened, memories as flip-flops
+# gold: the RTL as the chip build reads it (LOOM_ASIC: the register file and FIFO storage are
+# IHP latch and clock-gate cells, instantiated by name), flattened
+read_verilog -sv latch_cells_bb.v
 read_verilog -sv sram_cut.v
-read_verilog -sv ../../src/loom_sram.v ../../src/loom_lcu.v ../../src/loom_core.v ../../src/loom_host.v ../../src/tt_um_loom.v
+read_verilog -sv -DLOOM_ASIC ../../src/loom_latch_mem.v ../../src/loom_sram.v ../../src/loom_lcu.v ../../src/loom_core.v ../../src/loom_host.v ../../src/tt_um_loom.v
 hierarchy -top tt_um_loom
-proc; flatten; opt_clean; memory_map; opt -fast
+proc
+setattr -mod -set keep_hierarchy 1 sg13cmos5l_dlhrq_1 sg13cmos5l_lgcp_1
+flatten
+# Latches are cut like flip-flops, but by instance: each latch and clock gate becomes ports,
+# its output pins inputs ('<instance>.Q', '<instance>.GCLK') and its input pins outputs, on
+# both sides. The netlist has the same cells under the same instance names, so this checks
+# that every latch and clock gate gets the same inputs; that a latch cell holds what the RTL
+# model says is formal/latch_mem_eq.sby's job.
+expose -evert t:sg13cmos5l_dlhrq_1 t:sg13cmos5l_lgcp_1
+opt_clean; memory_map; opt -fast
 # names to keep: flip-flop outputs (every name a flip-flop's output net goes by: the netlist
 # keeps just one of them, rs[1] or core.lcu[0].u.rst_n, say) and the top-level ports
 select -set q t:*dff* %co:+[Q] w:* %i %a
@@ -17,7 +28,8 @@ rename tt_um_loom gold
 design -stash gold
 
 # gate: the netlist, cells from the PDK's Liberty functions
-read_liberty -ignore_miss_func cells.lib
+read_verilog -sv latch_cells_bb.v
+read_liberty -ignore_miss_func -nooverwrite cells.lib
 read_verilog -sv sram_cut.v
 read_verilog gate.v
 hierarchy -top tt_um_loom
@@ -32,8 +44,11 @@ proc
 setattr -mod -set keep_hierarchy 1 sg13cmos5l_*
 flatten
 setattr -mod -unset keep_hierarchy sg13cmos5l_*
+setattr -mod -set keep_hierarchy 1 sg13cmos5l_dlhrq_1 sg13cmos5l_lgcp_1
 flatten -separator |
 rename -hide w:*|*
+# the latches and clock gates, cut as on the RTL side
+expose -evert t:sg13cmos5l_dlhrq_1 t:sg13cmos5l_lgcp_1
 opt_clean
 async2sync; dffunmap
 splitnets

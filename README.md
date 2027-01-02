@@ -241,8 +241,8 @@ output in every cycle, and the chip is tested again on its real pins, before and
 | Whole core vs model (examples + 150 random programs) | 285 runs (≈21 M cycles), 0 errors, all 62 instructions covered |
 | Second simulator: the RTL in Hardcaml (OCaml) vs the same model | 48 runs (1.18 M cycles), 0 errors |
 | Netlist equivalence: the chip's post-route netlist vs the RTL, formally | 3,567 / 3,567 flip-flops and outputs proven |
-| Formal proofs (SymbiYosys, unbounded) | thread isolation and exact bit timing: both proven |
-| Planted bugs caught | 8 / 8 in simulation, 12 / 12 by the proofs |
+| Formal proofs (SymbiYosys, unbounded) | thread isolation, exact bit timing, latch storage = flip-flop storage: all proven |
+| Planted bugs caught | 8 / 8 in simulation, 14 / 14 by the proofs |
 | Mutation testing of the RTL (250 random one-token changes) | 207 / 250 killed; every survivor classified ([verif/mutants.md](verif/mutants.md)) |
 | cocotb through the chip's pins | 6 / 6 on RTL and on the gate-level netlist |
 | Layout | 0 DRC violations, LVS match, Tiny Tapeout precheck pass |

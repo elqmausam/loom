@@ -60,7 +60,7 @@ What LOOM adds:
    (`formal/core_isolation`), and every line-coding unit puts each bit on the pin at exactly
    the cycle the rules say (`formal/lcu_tx_timing`). Twelve planted bugs show the proofs fail
    when they should.
-3. **Small and open, and proven equal after layout.** The whole engine is 0.35 mm² of logic
+3. **Small and open, and proven equal after layout.** The whole engine is 0.31 mm² of logic
    and two SRAMs in 130 nm, at 48 MHz guaranteed, and the chip's post-route netlist is
    formally proven equal to the RTL (`formal/equiv`). Its area against dedicated controllers,
    including where they are smaller: [synth/area_report.md](../synth/area_report.md).

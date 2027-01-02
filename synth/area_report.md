@@ -1,5 +1,24 @@
 # Area (IHP SG13G2 CMOS5L)
 
+## Latch storage (branch area1)
+
+The 512 register-file bits and the 512 FIFO entry bits are IHP latch cells
+(`sg13cmos5l_dlhrq_1`, 27.2 µm²) behind one clock gate per word (`sg13cmos5l_lgcp_1`), in
+place of flip-flops with a write-enable multiplexer (`src/loom_latch_mem.v`). The write
+address, data and enable are registered once per memory and written into the latches in the
+second half of the cycle, so a word written in one cycle reads back in the next, as before.
+
+| | Flip-flops (v1.7) | Latches (area1) |
+|---|---:|---:|
+| Logic, flat synthesis (`compare.sh`) | 341,281 µm² | **314,239 µm²** (−27,042 µm², −7.9%) |
+| Flip-flops | 3,318 | 2,376 |
+| Latches / clock gates | 0 | 1,024 / 64 |
+
+Post-layout figures come from the branch's GDS build. Simulation and the formal proofs use
+the flip-flop version (`LOOM_FF_STORAGE`); `formal/latch_mem_eq.sby` proves the latch version
+gives the same reads as it after every cycle, and `formal/equiv` checks that the netlist's
+latches and clock gates get the same inputs as the RTL's.
+
 ## v1.7, the real RTL
 
 Synthesis of `src/` with the IHP cell library (typical corner, yosys + ABC), modules kept
@@ -36,13 +55,13 @@ cells (pinned commits, default parameters), next to LOOM:
 | [ulixxe/usb_cdc](https://github.com/ulixxe/usb_cdc) `usb_cdc` | USB full-speed serial device (engine 23,826 µm² of it) | 40,276 µm² | 436 |
 | [freecores/can](https://github.com/freecores/can) `can_top` | CAN controller (SJA1000 style, 64-byte receive FIFO) | 130,099 µm² | 1,458 |
 | **The six together** | | **194,697 µm²** | 2,146 |
-| **LOOM** | 40 protocols, 4 at a time, new ones after fabrication | **341,281 µm²** logic + 159,440 µm² SRAM | 3,318 |
+| **LOOM** (latch storage) | 40 protocols, 4 at a time, new ones after fabrication | **314,239 µm²** logic + 159,440 µm² SRAM | 2,376 + 1,024 latches |
 
 How to read it, without flattering LOOM:
 
-- **For a fixed, known set of a few protocols, dedicated blocks are smaller.** LOOM is 2.6×
-  the area of these six together. It is about as large as fifteen controllers of the average
-  size above.
+- **For a fixed, known set of a few protocols, dedicated blocks are smaller.** LOOM, SRAM
+  included, is 2.4× the area of these six together (1.6× without it), about as large as
+  fifteen controllers of the average size above.
 - **The dedicated blocks also do more of each protocol.** The USB and CAN controllers receive
   as well as transmit and filter messages; LOOM's USB and CAN programs transmit (CAN checks the
   ACK slot).
@@ -51,9 +70,9 @@ How to read it, without flattering LOOM:
   thread can disturb. One line-coding unit, 35,206 µm², does the bit-level work (NRZI,
   Manchester, bit stuffing, CRC of any width, differential pairs, USB end of packet) for
   every one of them.
-- **Where area could still come from:** latches instead of flip-flops for the 1,024 register
-  and FIFO bits would save about 19,000 µm² (5%); the register file in SRAM would save more but
-  is a redesign. Neither is in v1.7.
+- **Where area came from, and could still come from:** latches instead of flip-flops for the
+  1,024 register and FIFO bits save 27,042 µm² (7.9%, above). The register file in SRAM would
+  save more but is a redesign.
 
 ## Before the RTL: the early estimate
 

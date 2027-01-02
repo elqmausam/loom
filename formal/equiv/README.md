@@ -1,7 +1,9 @@
 # Netlist equivalence: the chip's gates do what the RTL says
 
-**Status: passing.** On the netlist of the 48 MHz build (20.8 ns, `final/nl/tt_um_loom.nl.v`),
-all **3,567** paired flip-flops and outputs are proven equal to the RTL.
+**Status (branch area1, latch storage): passing on a local synthesis of the branch, 5,825 of
+5,825; the GDS build's netlist is to be checked.** On v1.7's 48 MHz build (20.8 ns,
+`final/nl/tt_um_loom.nl.v`), all **3,567** paired flip-flops and outputs were proven equal to
+the RTL.
 
 The simulations and proofs elsewhere in this repository are about the RTL in `src/`. What gets
 made is the gate-level netlist that the GDS build writes after synthesis, placement, clock-tree
@@ -20,6 +22,20 @@ How it works:
   flip-flops it reads are already equal; `equiv_induct` takes what is left by induction.
 - **Cells.** The standard cells' logic is read from the IHP PDK's Liberty file. Power pins and
   cells with no logic (fill, decap, tap, antenna) are removed first by `strip_power.py`.
+- **Latches.** The RTL side is read as the chip is built (`-DLOOM_ASIC`), where the register
+  file and FIFO storage are IHP latch and clock-gate cells instantiated by name. Those two cell
+  types stay boxes (`latch_cells_bb.v`) on both sides and `expose -evert` cuts each one into
+  ports: its output pins (`….lt.Q`, `….cg.GCLK`) become inputs, its input pins outputs, paired
+  by instance name like everything else. So this checks that every latch and clock gate gets
+  the same data, enable, clock and reset as in the RTL (through any clock-tree or hold
+  buffers); that the cells then hold what the flip-flop version of the RTL would is proven
+  separately by `formal/latch_mem_eq.sby`, on a model of the cells written from their Liberty
+  functions (a latch
+  transparent while GATE is high, cleared while RESET_B is low; a clock gate whose enable is
+  latched while CLK is low and GCLK = CLK and enable). With the 1,024 latches' and 64 clock
+  gates' input pins in place of the flip-flops they replace, there are 5,825 pairs on a local
+  synthesis of the branch, all proven. Swapping one latch's data pin to the neighbouring bit
+  in that netlist leaves exactly that pin unproven.
 - **SRAM macros.** Both sides use the stand-in in `sram_cut.v`, so what is checked is that the
   macro's pins are driven the same way and that both designs do the same with what it returns.
 

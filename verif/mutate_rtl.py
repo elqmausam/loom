@@ -89,14 +89,14 @@ def run_mutant(idx, mut):
     fn, i, old, new = mut
     d = tempfile.mkdtemp(prefix="mut")
     try:
-        for f in FILES + ["loom_sram.v"]:
+        for f in FILES + ["loom_sram.v", "loom_latch_mem.v"]:
             shutil.copy(os.path.join(SRC, f), d)
         lines = open(os.path.join(d, fn)).read().split("\n")
         lines[i] = new
         open(os.path.join(d, fn), "w").write("\n".join(lines))
         vvp = os.path.join(d, "tb.vvp")
         r = subprocess.run(["iverilog", "-g2012", "-DLOOM_BEHAV_SRAM", "-o", vvp, os.path.join(HERE, "tb_core.v")]
-                           + [os.path.join(d, f) for f in FILES + ["loom_sram.v"]], capture_output=True)
+                           + [os.path.join(d, f) for f in FILES + ["loom_sram.v", "loom_latch_mem.v"]], capture_output=True)
         if r.returncode:
             return idx, "invalid", None
         for name, seed, cyc in SCEN:
